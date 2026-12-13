@@ -1,0 +1,61 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # What does not need macOS runs on Ubuntu. The Swift build and tests need macOS
+  # frameworks, and macOS runner minutes count ten times on a private repository: the
+  # `swift` job below runs only on the public copy (Strata), where Actions minutes are free.
+  # Here the tests run locally with scripts/test.sh before every commit.
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # First step, as required: no source file may be swallowed by .gitignore.
+      - name: No source file is gitignored
+        run: scripts/check-not-ignored.sh
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.5.7
+
+      # The public copy (Strata) has no CA certificate: every installation makes its own with
+      # scripts/create-ca.sh. validate only needs a file there, so CI makes a throwaway one.
+      - name: Terraform format and validate (no AWS access)
+        working-directory: infra
+        run: |
+          [ -f roles-anywhere-ca.crt ] || openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+            -nodes -keyout /dev/null -subj "/CN=ci-placeholder" -days 1 -out roles-anywhere-ca.crt
+          terraform fmt -check -recursive
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Watchdog function tests
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s infra/watchdog -v
+
+      # .claude/ is not in the public copy (Strata): a missing folder is skipped.
+      - name: Shell scripts parse
+        run: |
+          shopt -s nullglob
+          for f in scripts/*.sh .claude/hooks/*.sh; do bash -n "$f"; done
+
+  swift:
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # No test asks for Contacts, Calendar or Keychain access, so nothing waits for a prompt.
+      - name: restic and age, for the tests that use them
+        run: brew install restic age
+      - name: Build
+        run: swift build
+      - name: Tests
+        run: scripts/test.sh

@@ -1,0 +1,28 @@
+# Sensitive files — never commit
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*secret*
+*password*
+config/secrets.*
+
+# Build output and caches (regenerated automatically)
+.build/
+.swiftpm/
+.terraform/
+*.tfstate
+*.tfstate.*
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Videos: they live on the website, not in this repository (size, and metadata such as
+# date, device and location)
+*.mp4
+*.webm
+*.mov
+*.m4v

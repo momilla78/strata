@@ -1,0 +1,21 @@
+name: public-check
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  public-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the whole history is checked, not only the last commit
+      - name: No personal data or credentials
+        env:
+          # Absent for pull requests from forks: the check then runs on patterns only.
+          PUBLIC_DENYLIST: ${{ secrets.PUBLIC_DENYLIST }}
+        run: scripts/check-public.sh
