@@ -116,7 +116,7 @@ import Testing
         #expect(SyncedFolders.service(for: icloud, home: home) == "iCloud Drive")
         let desktop = tmp.sub("Desktop")
         #expect(SyncedFolders.service(for: desktop.appendingPathComponent("Prova ripristino"), home: home) == nil)
-        tmp.sub("Desktop/.tmp.driveupload")
+        _ = tmp.sub("Desktop/.tmp.driveupload")
         #expect(SyncedFolders.service(for: desktop.appendingPathComponent("Prova ripristino/a"), home: home) == "Google Drive")
         #expect(SyncedFolders.service(for: SyncedFolders.safeRestoreRoot(home: home), home: home) == nil)
     }

@@ -32,7 +32,7 @@ final class TempDir {
         let file = (base ?? url).appendingPathComponent(relative)
         try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         var data = Data(count: bytes)
-        data.withUnsafeMutableBytes { buffer in
+        data.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
             for i in 0..<bytes { buffer[i] = UInt8.random(in: 0...255) }
         }
         try! data.write(to: file)
