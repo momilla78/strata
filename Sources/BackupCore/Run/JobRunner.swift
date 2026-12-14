@@ -533,6 +533,8 @@ public final class JobRunner: @unchecked Sendable {
             record.bytesUploaded = summary.bytesAdded
             record.problems += summary.problems
             record.filesSaved = summary.filesNew + summary.filesChanged
+            record.filesNew = summary.filesNew
+            record.filesTotal = summary.filesProcessed
             record.summary = "\(summary.filesNew) new, \(summary.filesChanged) changed of \(count(summary.filesProcessed, "file"))"
             if retentionAllowed {
                 progress(RunProgress(job: job.name, message: "Applying retention", fraction: nil))

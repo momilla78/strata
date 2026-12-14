@@ -145,6 +145,33 @@ final class RecordingSystem: SystemNotifier, @unchecked Sendable {
         #expect(plan(night.addingTimeInterval(5 * 3600)).runs == nil)  // sent once
     }
 
+    /// A job with `reportFileCounts` gets a line with its new files and total in the morning
+    /// summary; the others stay in the one line.
+    @Test func theMorningSummaryCountsTheFilesOfTheJobsAskedFor() throws {
+        var settings = config()
+        settings.jobs.append(Job(name: "projects", profile: .attivo, sources: ["/p"], destination: "d",
+                                 schedule: .daily(hour: 3)))
+        settings.jobs[1].title = "Projects folder"
+        settings.jobs[1].reportFileCounts = true
+        let decoded = try JSONDecoder().decode(Job.self, from: JSONEncoder().encode(settings.jobs[1]))
+        #expect(decoded.reportFileCounts == true)
+        let night = day("2026-11-09").addingTimeInterval(-9 * 3600)
+        var counted = record(settings.jobs[1], finished: night, trigger: .scheduled)
+        counted.filesNew = 121
+        counted.filesTotal = 3923
+        var other = record(settings.jobs[0], finished: night, trigger: .scheduled)
+        other.filesNew = 5
+        other.filesTotal = 700
+        var state = AppState()
+        state.notifications.runsReportedUntil = night.addingTimeInterval(-3600)
+        let plan = NotificationPlanner.plan(config: settings, state: state, records: [other, counted],
+                                            now: night.addingTimeInterval(4 * 3600 + 60), calendar: utc)
+        let lines = (plan.runs?.text ?? "").components(separatedBy: "\n")
+        #expect(lines.count == 2, "\(lines)")
+        #expect(lines.first?.hasPrefix(":sunrise: Last night: all 2 backups OK · ") == true)
+        #expect(lines.last == "• Projects folder: 121 new · 3923 files")
+    }
+
     @Test func archiveAndManualRunsAreReportedAtOnceWithoutSkippingTheNight() {
         let posta = config().jobs[0]
         let film = Job(name: "film", profile: .archivio, sources: ["/Volumes/V"], destination: "d",

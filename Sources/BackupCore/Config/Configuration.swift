@@ -147,6 +147,9 @@ public struct Job: Codable, Sendable, Equatable {
     public var maxFileMiB: Int?
     /// Files backed up despite `maxFileMiB`: one exact path each, `~` allowed.
     public var largeFileExceptions: [String]
+    /// Attivo: the morning Slack summary adds a line with this job's new files and total,
+    /// for a folder whose growth you want to see. nil or false: no line.
+    public var reportFileCounts: Bool? = nil
 
     public init(name: String, profile: ProfileKind, sources: [String], excludes: [String] = [],
                 destination: String, schedule: Schedule, retention: Retention? = nil,
@@ -179,7 +182,7 @@ public struct Job: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name, title, profile, sources, excludes, destination, schedule, retention, bandwidthKiBps,
              pauseOnBattery, guardCounters, priority, bundleSizeMiB, exportContacts, exportBirthdays,
-             changeGuardPercent, maxFileMiB, largeFileExceptions
+             changeGuardPercent, maxFileMiB, largeFileExceptions, reportFileCounts
     }
 
     // Optional fields may be omitted from config.json.
@@ -203,6 +206,7 @@ public struct Job: Codable, Sendable, Equatable {
         changeGuardPercent = try c.decodeIfPresent(Int.self, forKey: .changeGuardPercent)
         maxFileMiB = try c.decodeIfPresent(Int.self, forKey: .maxFileMiB)
         largeFileExceptions = try c.decodeIfPresent([String].self, forKey: .largeFileExceptions) ?? []
+        reportFileCounts = try c.decodeIfPresent(Bool.self, forKey: .reportFileCounts)
     }
 
     public var effectiveRetention: Retention {

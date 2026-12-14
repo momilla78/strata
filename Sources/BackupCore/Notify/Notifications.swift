@@ -136,7 +136,8 @@ public enum NotificationPlanner {
                                             text: (["BackupTool is running. Backup status:"] + lines).joined(separator: "\n"))
         }
         let titles = Dictionary(config.jobs.map { ($0.name, $0.displayName) }, uniquingKeysWith: { a, _ in a })
-        planRuns(&plan, state: state, records: records, titles: titles, now: now, calendar: calendar)
+        let counted = Set(config.jobs.filter { $0.reportFileCounts == true }.map(\.name))
+        planRuns(&plan, state: state, records: records, titles: titles, counted: counted, now: now, calendar: calendar)
         return plan
     }
 
@@ -144,7 +145,7 @@ public enum NotificationPlanner {
     /// the morning summary, so the night's backups make one message, not one each; one that
     /// ends after today's summary is reported at once instead of waiting a day.
     static func planRuns(_ plan: inout NotificationPlan, state: AppState, records: [RunRecord],
-                         titles: [String: String] = [:], now: Date, calendar: Calendar) {
+                         titles: [String: String] = [:], counted: Set<String> = [], now: Date, calendar: Calendar) {
         let since = state.notifications.runsReportedUntil ?? now.addingTimeInterval(-firstReportWindow)
         let pending = records.filter { $0.finishedAt > since && $0.finishedAt <= now && $0.outcome != .skipped }
             .sorted { $0.finishedAt < $1.finishedAt }
@@ -183,7 +184,7 @@ public enum NotificationPlanner {
                 // backups, a normal first of the month looked like an anomaly.
                 let daily = shown.filter { $0.monthlyHistory != true }
                 let monthly = shown.filter { $0.monthlyHistory == true }
-                if !daily.isEmpty { lines += morningSummary(daily, titles: titles, line: line) }
+                if !daily.isEmpty { lines += morningSummary(daily, titles: titles, counted: counted, line: line) }
                 if !monthly.isEmpty { lines += monthlySummary(monthly, line: line) }
             }
             reported += night
@@ -205,16 +206,21 @@ public enum NotificationPlanner {
 
     /// A night with every backup fine is one line; otherwise each one that needs a look gets
     /// its own line, and the fine ones share the last.
-    static func morningSummary(_ records: [RunRecord], titles: [String: String],
+    static func morningSummary(_ records: [RunRecord], titles: [String: String], counted: Set<String> = [],
                                line: (RunRecord) -> String) -> [String] {
         let isFine = { (record: RunRecord) in record.outcome == .success }
         let fine = records.filter(isFine)
         let others = records.filter { !isFine($0) }
         let uploaded = fine.reduce(Int64(0)) { $0 + $1.bytesUploaded }
         let total = uploaded > 0 ? "\(bytes(uploaded)) uploaded" : "nothing uploaded"
+        // The jobs asked for (`reportFileCounts`), when they ran fine: new files and total.
+        let fileCounts = fine.filter { counted.contains($0.job) }.compactMap { record -> String? in
+            guard let new = record.filesNew, let all = record.filesTotal else { return nil }
+            return "• \(titles[record.job] ?? record.job): \(new) new · \(count(all, "file"))"
+        }
         guard !others.isEmpty else {
             let all = fine.count == 1 ? "the backup is OK" : "all \(fine.count) backups OK"
-            return [":sunrise: Last night: \(all) · \(total)"]
+            return [":sunrise: Last night: \(all) · \(total)"] + fileCounts
         }
         let warnings = others.filter { $0.outcome == .warning }.count
         let counts = [(fine.count, "OK"), (warnings, "with warnings"), (others.count - warnings, "not completed")]
@@ -225,7 +231,7 @@ public enum NotificationPlanner {
             let names = fine.map { titles[$0.job] ?? $0.job }
             lines.append("• \(icon(.success)) " + names.joined(separator: ", ") + " · \(total)")
         }
-        return lines
+        return lines + fileCounts
     }
 
     /// The monthly full copies in a block of their own, said to be expected; only the ones

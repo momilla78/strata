@@ -35,6 +35,10 @@ public struct RunRecord: Codable, Equatable, Sendable, Identifiable {
     public var trigger: RunTrigger?
     /// The monthly copy to Deep Archive, not the job's own backup.
     public var monthlyHistory: Bool?
+    /// Attivo: files new in this run, and all the files it processed. nil otherwise and in
+    /// older records.
+    public var filesNew: Int?
+    public var filesTotal: Int?
 
     public init(job: Job, startedAt: Date = Date()) {
         id = UUID()
