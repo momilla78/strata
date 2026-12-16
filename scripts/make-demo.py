@@ -3,7 +3,10 @@
 app can be shown (screenshots, a tour) without a real configuration, AWS or any personal file.
 
     scripts/make-demo.py /Users/Shared/StrataDemo
-    open -n --env BACKUPTOOL_HOME=/Users/Shared/StrataDemo /Applications/BackupTool.app
+    BACKUPTOOL_HOME=/Users/Shared/StrataDemo swift run BackupToolApp
+
+`swift run` makes a debug build: the installed app ignores BACKUPTOOL_HOME, so that no other
+program can start it, with its Full Disk Access, on a configuration of its own.
 
 A folder outside your home keeps your user name out of the paths the app shows. To stop the
 demo, quit that copy of the app (it is a second instance, next to the real one, if open).
@@ -11,8 +14,8 @@ demo, quit that copy of the app (it is a second instance, next to the real one, 
 What it writes inside the folder:
   home/              an invented home with sources: sparse files, so "40 GB" of videos take
                      almost no disk space
-  config.json        eight jobs over those sources; S3 destinations whose credential command
-                     is /usr/bin/false, so nothing can ever reach AWS; Slack and banners off
+  config.json        eight jobs over those sources; S3 destinations with no certificate
+                     or role to get credentials with, so nothing can ever reach AWS; Slack and banners off
   state.json         outcomes, a folder in no backup, a large file left out
   history.jsonl      two weeks of nightly runs and two archive uploads
   aws-storage.json   what the buckets would hold, with the monthly cost
@@ -118,7 +121,7 @@ def build_home(home):
 def config(home):
     def s3(name, bucket):
         return {"name": name, "kind": "s3", "bucket": f"backup-tool-{bucket}-{ACCOUNT}", "region": "eu-central-1",
-                "credentialProcess": ["/usr/bin/false"]}
+                "credentialProcess": ["aws_signing_helper", "credential-process"]}
 
     def job(name, title, profile, sources, destination, hour=3, **extra):
         schedule = {"kind": "manual"} if profile == "archivio" else {"kind": "daily", "hour": hour, "minute": 0}
@@ -358,7 +361,7 @@ def main():
     with open(os.path.join(root, "history.jsonl"), "w") as handle:
         for record in records:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
-    print(f"Demo ready in {root}. Open it with:\n  open -n --env BACKUPTOOL_HOME={root} /Applications/BackupTool.app")
+    print(f"Demo ready in {root}. Open it with:\n  BACKUPTOOL_HOME={root} swift run BackupToolApp")
     if args.running:
         pid = running(root, args.running, args.seconds)
         print(f"{args.running} shows as running for {args.seconds} s. To stop it earlier:\n  kill {pid}")

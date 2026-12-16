@@ -15,13 +15,13 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       # First step, as required: no source file may be swallowed by .gitignore.
       - name: No source file is gitignored
         run: scripts/check-not-ignored.sh
 
-      - uses: hashicorp/setup-terraform@v3
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
           terraform_version: 1.5.7
 
@@ -35,23 +35,30 @@ jobs:
           terraform fmt -check -recursive
           terraform init -backend=false -input=false
           terraform validate
+          terraform -chdir=vault init -backend=false -input=false
+          terraform -chdir=vault validate
 
       - name: Watchdog function tests
         env:
           PYTHONDONTWRITEBYTECODE: "1"
         run: python3 -m unittest discover -s infra/watchdog -v
 
+      - name: Script tests (stand-ins for the aws command and the downloads)
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: python3 -m unittest discover -s scripts -v
+
       # .claude/ is not in the public copy (Strata): a missing folder is skipped.
       - name: Shell scripts parse
         run: |
           shopt -s nullglob
-          for f in scripts/*.sh .claude/hooks/*.sh; do bash -n "$f"; done
+          for f in scripts/*.sh scripts/hooks/* .claude/hooks/*.sh; do bash -n "$f"; done
 
   swift:
     if: ${{ !github.event.repository.private }}
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # No test asks for Contacts, Calendar or Keychain access, so nothing waits for a prompt.
       - name: restic and age, for the tests that use them
         run: brew install restic age
@@ -59,3 +66,7 @@ jobs:
         run: swift build
       - name: Tests
         run: scripts/test.sh
+      # Ad hoc signature: CI has no certificate. Checks the pinned programs, the hardened
+      # runtime and that a release build ignores BACKUPTOOL_HOME.
+      - name: Release app
+        run: scripts/build-app.sh

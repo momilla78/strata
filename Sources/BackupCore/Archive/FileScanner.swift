@@ -23,12 +23,23 @@ public struct FileEntry: Codable, Equatable, Sendable {
     public var archiveName: String { String(path.drop(while: { $0 == "/" })) }
 }
 
+/// A symbolic link: where it is and what it points to, as written in the link.
+public struct LinkEntry: Equatable, Sendable {
+    public let path: String
+    public let target: String
+    public let modified: Date
+
+    public var archiveName: String { String(path.drop(while: { $0 == "/" })) }
+}
+
 public struct ScanResult: Sendable {
     public var files: [FileEntry] = []
     /// Folders or files that could not be read. Never dropped silently: they end up in the
     /// run report and in the notification.
     public var problems: [String] = []
-    public var skippedLinks = 0
+    /// Symbolic links, never followed. Critico and the monthly history store them as links;
+    /// Archivio only counts them in its report.
+    public var links: [LinkEntry] = []
 
     public var totalBytes: Int64 { files.reduce(0) { $0 + $1.size } }
 }
@@ -68,6 +79,7 @@ public enum FileScanner {
         // Two sources may overlap: archive each file once.
         var seen = Set<String>()
         result.files = result.files.filter { seen.insert($0.path).inserted }
+        result.links = result.links.filter { seen.insert($0.path).inserted }
         return result
     }
 
@@ -100,7 +112,13 @@ public enum FileScanner {
                 continue
             }
             if values.isSymbolicLink == true {
-                result.skippedLinks += 1
+                do {
+                    let target = try FileManager.default.destinationOfSymbolicLink(atPath: url.path)
+                    result.links.append(LinkEntry(path: url.standardizedFileURL.path, target: target,
+                                                  modified: values.contentModificationDate ?? Date(timeIntervalSince1970: 0)))
+                } catch {
+                    result.problems.append("\(url.path): symbolic link unreadable")
+                }
                 continue
             }
             guard values.isRegularFile == true, let entry = entry(for: url) else { continue }
@@ -133,7 +151,7 @@ public enum FileScanner {
     /// Inside a cloud folder (Google Drive, iCloud Drive): a file there can go back to being
     /// online only.
     public static func isInCloudFolder(_ path: String) -> Bool {
-        path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path + "/Library/CloudStorage/")
+        path.hasPrefix(UserAccount.home + "/Library/CloudStorage/")
     }
 
     /// Lets this process download online-only files and folders when it reads them, as the

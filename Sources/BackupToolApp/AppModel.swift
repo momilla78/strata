@@ -48,9 +48,12 @@ enum JobStatus: Equatable {
 
 @Observable @MainActor
 final class AppModel {
-    let paths = AppPaths.standard
+    let paths: AppPaths
     private(set) var config: Configuration?
     private(set) var configError: String?
+    /// config.json, or the programs, when they are not the approved ones: nothing runs.
+    private(set) var pendingApproval: ApprovalRequest?
+    private(set) var approving = false
     private(set) var state = AppState()
     private(set) var history: [RunRecord] = []
     /// Runs started from this app; quitting the app stops them.
@@ -65,7 +68,8 @@ final class AppModel {
     private var timer: Timer?
     private var progressTimer: Timer?
 
-    init() {
+    init(paths: AppPaths = .standard) {
+        self.paths = paths
         reload()
         // A run killed last time (app quit, Mac shut down) goes into the history now.
         if let runner, !runner.recoverInterruptedRuns().isEmpty { reload() }
@@ -98,14 +102,16 @@ final class AppModel {
 
     func reload() {
         do {
-            let config = try Configuration.load(from: paths.config)
+            let config = try Configuration.approved(paths)
             self.config = config
             configError = nil
+            pendingApproval = nil
             if runner?.config != config { runner = JobRunner(config: config, paths: paths) }
         } catch {
             config = nil
             runner = nil
             configError = String(describing: error)
+            pendingApproval = (error as? NotApproved)?.request
         }
         state = StateStore(url: paths.state).load()
         history = RunHistory(url: paths.history).records(limit: 500)
@@ -182,11 +188,21 @@ final class AppModel {
         reload()
     }
 
-    /// Returns the problems that kept the change from being saved; empty means saved.
-    func saveJob(_ job: Job, replacing original: String?) -> [String] {
+    /// Puts a changed configuration in use, after you approve it with the administrator
+    /// password. Returns what kept it from being saved; empty means saved.
+    private func put(_ change: (Configuration) throws -> Configuration, done: String) async -> [String] {
+        guard let config else { return ["configuration not loaded"] }
+        guard !approving else { return ["another change is waiting for your approval"] }
+        approving = true
+        defer { approving = false }
         do {
-            try ConfigEditing.save(job, replacing: original, at: paths.config)
-            banner = original == nil ? "Backup \(job.displayName) added" : "Backup \(job.displayName) saved"
+            let changed = try change(config)
+            let request = try paths.approvalRequest(for: changed.encoded())
+            if !request.isEmpty, await !ApprovalPrompt.ask(request) { throw ApprovalCancelled() }
+            let paths = paths
+            // Off the main thread: it waits for the password.
+            try await Task.detached { try paths.put(changed) { try paths.install($0, as: .dialog) } }.value
+            banner = done
             reload()
             return []
         } catch let error as ConfigurationError {
@@ -196,66 +212,99 @@ final class AppModel {
         }
     }
 
-    func removeJob(_ job: Job) -> Bool {
-        do {
-            try ConfigEditing.remove(job: job.name, at: paths.config)
-            banner = "Backup \(job.displayName) removed from the configuration; its stored data is untouched"
+    /// Approves config.json as it is shown, or installs the programs of this app.
+    func approvePending() {
+        guard let request = pendingApproval, !approving else { return }
+        approving = true
+        let paths = paths
+        Task {
+            do {
+                try await Task.detached { try paths.install(request, as: .dialog) }.value
+                banner = "Approved"
+            } catch {
+                banner = "\(error)"
+            }
+            approving = false
             reload()
-            return true
-        } catch {
-            banner = "Error: \(error)"
-            return false
         }
+    }
+
+    func saveJob(_ job: Job, replacing original: String?) async -> [String] {
+        await put({ try ConfigEditing.saving(job, replacing: original, in: $0) },
+                  done: original == nil ? "Backup \(job.displayName) added" : "Backup \(job.displayName) saved")
+    }
+
+    func removeJob(_ job: Job) async -> [String] {
+        await put({ ConfigEditing.removing(job: job.name, from: $0) },
+                  done: "Backup \(job.displayName) removed from the configuration; its stored data is untouched")
     }
 
     /// Not reported again as a folder in no backup: left out of every backup on purpose.
     func ignoreFolder(_ path: String) {
-        do {
-            var config = try Configuration.load(from: paths.config)
-            config.ignoredFolders = (config.ignoredFolders ?? []) + [path]
-            try config.save(to: paths.config)
-            banner = "\((path as NSString).lastPathComponent) will not be reported again"
+        Task {
+            let problems = await put({ current in
+                var config = current
+                config.ignoredFolders = (config.ignoredFolders ?? []) + [path]
+                return config
+            }, done: "\((path as NSString).lastPathComponent) will not be reported again")
+            if problems.isEmpty { runner?.checkCoverage() } else { banner = problems.joined(separator: "; ") }
             reload()
-            runner?.checkCoverage()
-        } catch {
-            banner = "Error: \(error)"
         }
-        reload()
     }
 
     func allowLargeFile(_ path: String, in job: Job) {
-        do {
-            try JobRunner.allowLargeFile(path, job: job.name, configURL: paths.config)
-            banner = "\((path as NSString).lastPathComponent) will be backed up from the next run"
-        } catch {
-            banner = "Error: \(error)"
+        Task {
+            let problems = await put({ try JobRunner.allowingLargeFile(path, job: job.name, in: $0) },
+                                     done: "\((path as NSString).lastPathComponent) will be backed up from the next run")
+            if !problems.isEmpty { banner = problems.joined(separator: "; ") }
         }
-        reload()
+    }
+
+    /// The age key typed for the screen in use, forgotten when you leave it.
+    @ObservationIgnored private var ageKey: String?
+
+    func forgetAgeKey() { ageKey = nil }
+
+    private func askAgeKey(recipient: String) async throws -> String {
+        if let ageKey { return ageKey }
+        guard let key = await AgeKeyPrompt.ask(recipient: recipient) else {
+            throw CipherError(message: "no age key given")
+        }
+        ageKey = key
+        return key
+    }
+
+    private func restorer(_ runner: JobRunner) -> Restorer {
+        let recipient = runner.config.ageRecipient
+        return Restorer(runner: runner, askAgeKey: { [weak self] in
+            guard let self else { throw CancellationError() }
+            return try await self.askAgeKey(recipient: recipient)
+        })
     }
 
     func points(_ job: Job) async throws -> [RestorePoint] {
         guard let runner else { return [] }
-        return try await Restorer(runner: runner).points(job: job.name)
+        return try await restorer(runner).points(job: job.name)
     }
 
     /// What a restore point holds, as a tree. Built off the main thread: a mail backup lists
     /// hundreds of thousands of files.
     func contents(_ job: Job, point: String) async throws -> FileTree {
         guard let runner else { throw ConfigurationError(["configuration not loaded"]) }
-        let items = try await Restorer(runner: runner).contents(job: job.name, point: point)
+        let items = try await restorer(runner).contents(job: job.name, point: point)
         return await Task.detached { FileTree(items: items) }.value
     }
 
     func bundleSizes(_ job: Job) async throws -> [String: Int64] {
         guard let runner else { throw ConfigurationError(["configuration not loaded"]) }
-        let restorer = Restorer(runner: runner)
+        let restorer = restorer(runner)
         return try await Task.detached { try restorer.bundleSizes(job: job.name) }.value
     }
 
     func restore(_ job: Job, point: String, selection: TreeSelection, in tree: FileTree, to folder: URL,
                  isTest: Bool) async throws -> Restorer.Result {
         guard let runner else { throw ConfigurationError(["configuration not loaded"]) }
-        let result = try await Restorer(runner: runner).restore(job: job.name, point: point, items: selection.items(in: tree),
+        let result = try await restorer(runner).restore(job: job.name, point: point, items: selection.items(in: tree),
                                                                 paths: selection.coveringPaths(in: tree),
                                                                 to: folder, isTest: isTest)
         reload()
@@ -266,7 +315,7 @@ final class AppModel {
     /// read off the main thread.
     func findFiles(_ text: String) async -> (versions: [FileVersion], problems: [String]) {
         guard let runner else { return ([], ["configuration not loaded"]) }
-        let restorer = Restorer(runner: runner)
+        let restorer = restorer(runner)
         let names = jobs.map(\.name)
         return await Task.detached { await restorer.find(text, in: names) }.value
     }
@@ -283,7 +332,7 @@ final class AppModel {
                 .appendingPathComponent(folder.lastPathComponent + "-\(Int(Date().timeIntervalSince1970))", isDirectory: true)
         }
         let item = BackupItem(path: version.path, size: version.size, bundleId: version.bundleId)
-        let result = try await Restorer(runner: runner).restore(job: version.job, point: version.point, items: [item],
+        let result = try await restorer(runner).restore(job: version.job, point: version.point, items: [item],
                                                                 paths: [version.path], to: folder, isTest: false)
         reload()
         return (result, folder)
@@ -353,15 +402,15 @@ final class AppModel {
 
     /// Adds folders and files to an existing backup. Returns what happened to each, and the
     /// problems that kept the change from being saved (empty means saved, or nothing to do).
-    func add(_ picks: [Pick], to job: Job) -> (addition: ConfigEditing.Addition, problems: [String]) {
+    func add(_ picks: [Pick], to job: Job) async -> (addition: ConfigEditing.Addition, problems: [String]) {
         let addition = ConfigEditing.adding(picks, to: job)
         guard !addition.added.isEmpty else { return (addition, []) }
-        return (addition, saveJob(addition.job, replacing: job.name))
+        return (addition, await saveJob(addition.job, replacing: job.name))
     }
 
     func verify(_ job: Job) async throws -> String {
         guard let runner else { throw ConfigurationError(["configuration not loaded"]) }
-        return try await Restorer(runner: runner).verify(job: job.name)
+        return try await restorer(runner).verify(job: job.name)
     }
 
     func openConfig() {

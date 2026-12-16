@@ -344,7 +344,7 @@ struct CoverageView: View {
         panel.canChooseFiles = false
         panel.showsHiddenFiles = true
         panel.prompt = "Scan"
-        panel.directoryURL = folder ?? URL(fileURLWithPath: NSHomeDirectory())
+        panel.directoryURL = folder ?? URL(fileURLWithPath: UserAccount.home)
         guard panel.runModal() == .OK, let url = panel.url else { return }
         folder = url.standardizedFileURL
         scan()
@@ -384,7 +384,12 @@ struct CoverageView: View {
 
     private func add(tree: FileTree, top: Int) {
         guard let job = model.jobs.first(where: { $0.name == target }) else { return }
-        let (addition, problems) = model.add(selection.picks(in: tree, under: top), to: job)
+        let picks = selection.picks(in: tree, under: top)
+        Task { await add(picks, to: job) }
+    }
+
+    private func add(_ picks: [Pick], to job: Job) async {
+        let (addition, problems) = await model.add(picks, to: job)
         if !problems.isEmpty {
             message = "Not saved: " + problems.joined(separator: "; ")
             return

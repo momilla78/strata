@@ -68,25 +68,35 @@ public final class S3Store: ObjectStore, @unchecked Sendable {
     private func send(_ method: String, key: String?, query: [(String, String)] = [],
                       headers: [String: String] = [:], body: Data? = nil,
                       acceptStatus: Set<Int> = [200, 204]) async throws -> (Data, HTTPURLResponse) {
-        var lastError: Error?
-        for attempt in 1...maxAttempts {
+        try await retrying {
             var request = URLRequest(url: try url(key: key, query: query))
             request.httpMethod = method
-            request.timeoutInterval = 300
+            request.timeoutInterval = Self.timeout
             for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
             let hash = body.map { $0.sha256Hex } ?? SigV4Signer.emptyPayloadHash
             signer.sign(&request, credentials: try credentials.credentials(), payloadHash: hash)
+            let (data, response): (Data, URLResponse)
+            if let body {
+                (data, response) = try await session.upload(for: request, from: body)
+            } else {
+                (data, response) = try await session.data(for: request)
+            }
+            guard let http = response as? HTTPURLResponse else { throw StorageError("not an HTTP response") }
+            guard acceptStatus.contains(http.statusCode) else { throw Self.error(status: http.statusCode, data: data) }
+            return (data, http)
+        }
+    }
+
+    /// Seconds without receiving anything before a request is given up (and tried again).
+    private static let timeout: TimeInterval = 300
+
+    /// Repeats a request that failed for a passing reason: a transient S3 error or the network.
+    private func retrying<T>(_ request: () async throws -> T) async throws -> T {
+        var lastError: Error?
+        for attempt in 1...maxAttempts {
             do {
-                let (data, response): (Data, URLResponse)
-                if let body {
-                    (data, response) = try await session.upload(for: request, from: body)
-                } else {
-                    (data, response) = try await session.data(for: request)
-                }
-                guard let http = response as? HTTPURLResponse else { throw StorageError("not an HTTP response") }
-                if acceptStatus.contains(http.statusCode) { return (data, http) }
-                let error = Self.error(status: http.statusCode, data: data)
-                guard error.isTransient else { throw error }
+                return try await request()
+            } catch let error as S3Error where error.isTransient {
                 lastError = error
             } catch let error as URLError {
                 lastError = StorageError("network error talking to S3 (\(error.code.rawValue))")
@@ -276,13 +286,18 @@ public final class S3Store: ObjectStore, @unchecked Sendable {
     }
 
     public func download(key: String, to file: URL) async throws {
-        var request = URLRequest(url: try url(key: key))
-        request.httpMethod = "GET"
-        signer.sign(&request, credentials: try credentials.credentials(), payloadHash: SigV4Signer.emptyPayloadHash)
-        let (temporary, response) = try await session.download(for: request)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            let data = (try? Data(contentsOf: temporary)) ?? Data()
-            throw Self.error(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+        let temporary = try await retrying {
+            var request = URLRequest(url: try url(key: key))
+            request.httpMethod = "GET"
+            request.timeoutInterval = Self.timeout
+            signer.sign(&request, credentials: try credentials.credentials(), payloadHash: SigV4Signer.emptyPayloadHash)
+            let (temporary, response) = try await session.download(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                defer { try? FileManager.default.removeItem(at: temporary) }
+                let data = (try? Data(contentsOf: temporary)) ?? Data()
+                throw Self.error(status: (response as? HTTPURLResponse)?.statusCode ?? 0, data: data)
+            }
+            return temporary
         }
         try FileManager.default.ensureDirectory(file.deletingLastPathComponent())
         if FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }

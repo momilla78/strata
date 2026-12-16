@@ -1,11 +1,12 @@
 import Foundation
 import Security
 
-/// The only place credentials live: the restic password, the age identity and the Slack
-/// webhook. Nothing here is ever written to a file, a log or a notification.
+/// The credentials a scheduled backup needs: the restic password and the Slack webhook.
+/// Nothing here is ever written to a file, a log or a notification. The age private key is
+/// deliberately not among them: backups need only the public key, and whatever is in this
+/// Keychain can be read by any process running as the user.
 public enum KeychainItem: String, CaseIterable, Sendable {
     case resticPassword = "restic-repository"
-    case ageIdentity = "age-identity"
     case slackWebhook = "slack-webhook"
 
     public static let service = "BackupTool"
@@ -105,5 +106,32 @@ public final class MemoryCredentialStore: CredentialStore, @unchecked Sendable {
     public func exists(_ item: KeychainItem) -> Bool {
         lock.lock(); defer { lock.unlock() }
         return values[item] != nil
+    }
+}
+
+/// Where a secret is shown: the terminal itself, never standard output, which a script or an
+/// AI agent could capture. A second line of defence only: a process that makes its own
+/// terminal gets past it, and can read the restic password from the Keychain anyway.
+public struct SecretTerminal {
+    private let terminal: FileHandle
+
+    public init() throws {
+        if let reason = Self.refusal(outputIsTerminal: isatty(STDOUT_FILENO) == 1,
+                                     environment: ProcessInfo.processInfo.environment) {
+            throw CipherError(message: reason)
+        }
+        guard let terminal = FileHandle(forWritingAtPath: "/dev/tty") else {
+            throw CipherError(message: "no terminal to show it on")
+        }
+        self.terminal = terminal
+    }
+
+    static func refusal(outputIsTerminal: Bool, environment: [String: String]) -> String? {
+        if environment["CLAUDECODE"] != nil { return "not shown to an AI agent: run this yourself in Terminal" }
+        return outputIsTerminal ? nil : "not shown when the output is redirected: run this yourself in Terminal"
+    }
+
+    public func show(_ text: String) {
+        terminal.write(Data((text + "\n").utf8))
     }
 }

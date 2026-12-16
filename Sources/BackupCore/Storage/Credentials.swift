@@ -36,10 +36,10 @@ public struct CredentialError: Error, CustomStringConvertible {
 /// Runs a command that follows the AWS `credential_process` contract: JSON on stdout with
 /// Version 1, AccessKeyId, SecretAccessKey and optionally SessionToken and Expiration.
 ///
-/// This is the plug for IAM Roles Anywhere (`aws_signing_helper credential-process
-/// --certificate … --trust-anchor-arn … --profile-arn … --role-arn …`), which is still to be
-/// discussed and is deliberately not wired here. Any other provider that speaks the same
-/// contract works too.
+/// The program is always the `aws_signing_helper` inside the app (IAM Roles Anywhere):
+/// config.json chooses its arguments, not what runs. The one other value is
+/// `["environment"]`, for an emergency restore on a Mac that has no certificate yet: the
+/// temporary credentials of an AWS login, from the shell that runs `backuptool`.
 public final class CredentialProcessProvider: CredentialProvider, @unchecked Sendable {
     private let command: [String]
     private var cached: AWSCredentials?
@@ -54,12 +54,18 @@ public final class CredentialProcessProvider: CredentialProvider, @unchecked Sen
         if let cached, let expiration = cached.expiration, expiration.timeIntervalSinceNow > 300 {
             return cached
         }
-        guard let first = command.first else { throw CredentialError(message: "credentialProcess is empty") }
-        let executable = first.hasPrefix("/") ? URL(fileURLWithPath: first) : ProcessRunner.locate(first)
-        guard let executable else {
-            throw CredentialError(message: "credentialProcess: \(first) not found")
+        if command == Self.fromShell {
+            let env = ProcessInfo.processInfo.environment
+            guard let id = env["AWS_ACCESS_KEY_ID"], let secret = env["AWS_SECRET_ACCESS_KEY"] else {
+                throw CredentialError(message: "credentialProcess is \"environment\", but this shell has no AWS credentials")
+            }
+            return AWSCredentials(accessKeyId: id, secretAccessKey: secret,
+                                  sessionToken: env["AWS_SESSION_TOKEN"], expiration: nil)
         }
-        let result = try ProcessRunner.run(executable, Array(command.dropFirst()))
+        guard Self.isAllowed(command) else {
+            throw CredentialError(message: "credentialProcess is not aws_signing_helper credential-process")
+        }
+        let result = try ProcessRunner.run(HelperTool.signingHelper.url(), Array(command.dropFirst()))
         guard result.status == 0 else {
             // stderr only: stdout of a credential process is the credential itself.
             let detail = result.stderrText.trimmingCharacters(in: .whitespacesAndNewlines).prefix(300)
@@ -69,6 +75,15 @@ public final class CredentialProcessProvider: CredentialProvider, @unchecked Sen
         let parsed = try Self.parse(result.stdout)
         cached = parsed
         return parsed
+    }
+
+    static let fromShell = ["environment"]
+
+    /// Only the name of the program counts: a path, as older versions wrote it, is ignored.
+    static func isAllowed(_ command: [String]) -> Bool {
+        command == fromShell
+            || command.count > 1 && (command[0] as NSString).lastPathComponent == HelperTool.signingHelper.rawValue
+            && command[1] == "credential-process"
     }
 
     static func parse(_ data: Data) throws -> AWSCredentials {

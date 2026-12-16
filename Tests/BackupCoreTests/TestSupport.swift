@@ -1,4 +1,5 @@
 import Foundation
+import Testing
 @testable import BackupCore
 
 /// A scratch folder removed when the test object goes away.
@@ -41,13 +42,19 @@ final class TempDir {
 }
 
 enum Tools {
-    static var hasAge: Bool { ProcessRunner.locate("age") != nil && ProcessRunner.locate("age-keygen") != nil }
-    static var hasRestic: Bool { ProcessRunner.locate("restic") != nil }
+    static var hasAge: Bool { (try? HelperTool.age.url()) != nil && (try? HelperTool.ageKeygen.url()) != nil }
+    static var hasRestic: Bool { (try? HelperTool.restic.url()) != nil }
 }
 
 /// One age identity for the whole test run: age-keygen is fast, but there is no reason
 /// to call it for every test.
 let testIdentity: (identity: String, recipient: String)? = try? AgeCipher.generateIdentity()
+
+/// A restorer whose person at the Mac types the right age key.
+func testRestorer(_ runner: JobRunner) throws -> Restorer {
+    let identity = try #require(testIdentity).identity
+    return Restorer(runner: runner, askAgeKey: { identity })
+}
 
 /// Wraps a store and fails the Nth part upload, to simulate a dropped connection.
 final class FlakyStore: ObjectStore, @unchecked Sendable {
@@ -87,4 +94,11 @@ final class FlakyStore: ObjectStore, @unchecked Sendable {
     func download(key: String, to file: URL) async throws { try await inner.download(key: key, to: file) }
     func delete(key: String) async throws { try await inner.delete(key: key) }
     func requestRestore(key: String, days: Int) async throws { try await inner.requestRestore(key: key, days: days) }
+}
+
+final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func add() { lock.lock(); count += 1; lock.unlock() }
 }

@@ -7,7 +7,7 @@ public enum RecoveryKit {
     public static let folder = "recovery-kit/"
 
     /// The local files of the kit: the instructions shipped in the app bundle plus the
-    /// restic and age binaries this Mac uses. Missing pieces are returned as problems.
+    /// restic and age binaries inside the app. Missing pieces are returned as problems.
     public static func localFiles(instructions: URL? = defaultInstructions)
         -> (files: [(name: String, url: URL)], problems: [String]) {
         var files: [(String, URL)] = []
@@ -17,12 +17,12 @@ public enum RecoveryKit {
         } else {
             problems.append("recovery instructions not found in the app bundle")
         }
-        for tool in ["restic", "age", "age-keygen"] {
-            if let path = ProcessRunner.locate(tool) {
-                // Homebrew installs symlinks: upload the program, not the link.
-                files.append((tool, path.resolvingSymlinksInPath()))
-            } else {
-                problems.append("\(tool) is not installed")
+        for tool in [HelperTool.restic, .age, .ageKeygen] {
+            do {
+                // In a debug build this can be a Homebrew link: upload the program, not the link.
+                files.append((tool.rawValue, try tool.url().resolvingSymlinksInPath()))
+            } catch {
+                problems.append("\(error)")
             }
         }
         return (files, problems)

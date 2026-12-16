@@ -209,7 +209,7 @@ func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12
     func valid() -> Configuration {
         Configuration(ageRecipient: Self.recipient,
                       destinations: [Destination(name: "s3", kind: .s3, bucket: "backup-tool-restic",
-                                                 region: "eu-central-1", credentialProcess: ["/bin/echo"])],
+                                                 region: "eu-central-1", credentialProcess: ["aws_signing_helper", "credential-process"])],
                       jobs: [Job(name: "documenti", profile: .attivo, sources: ["~/.claude"], destination: "s3",
                                  schedule: .daily(hour: 3))])
     }
@@ -276,45 +276,43 @@ func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12
     }
 
     @Test func appEditsKeepTheFileValidAndProtectStoredBackups() throws {
-        let tmp = TempDir()
-        let url = tmp.url.appendingPathComponent("config.json")
-        try valid().save(to: url)
+        var config = valid()
         let progetti = Job(name: "progetti", profile: .attivo, sources: ["~/Projects"],
                            excludes: Job.regenerableFolders, destination: "s3", schedule: .daily(hour: 4))
-        try ConfigEditing.save(progetti, replacing: nil, at: url)
-        #expect(throws: ConfigurationError.self) { try ConfigEditing.save(progetti, replacing: nil, at: url) }
+        config = try ConfigEditing.saving(progetti, replacing: nil, in: config)
+        #expect(throws: ConfigurationError.self) { try ConfigEditing.saving(progetti, replacing: nil, in: config) }
 
         var edited = progetti
         edited.schedule = .daily(hour: 5)
         edited.maxFileMiB = 50
-        try ConfigEditing.save(edited, replacing: "progetti", at: url)
-        #expect(try Configuration.load(from: url).job(named: "progetti") == edited)
+        config = try ConfigEditing.saving(edited, replacing: "progetti", in: config)
+        #expect(config.job(named: "progetti") == edited)
 
         // The title changes freely; the name, where the backups are stored, stays.
         var titled = edited
         titled.title = "I miei progetti"
-        try ConfigEditing.save(titled, replacing: "progetti", at: url)
-        let saved = try #require(try Configuration.load(from: url).job(named: "progetti"))
+        config = try ConfigEditing.saving(titled, replacing: "progetti", in: config)
+        let saved = try #require(config.job(named: "progetti"))
         #expect(saved.displayName == "I miei progetti" && saved.name == "progetti")
         for bad in ["", " padded", "two\nlines", String(repeating: "x", count: 61)] {
             var invalid = titled
             invalid.title = bad
-            #expect(throws: ConfigurationError.self) { try ConfigEditing.save(invalid, replacing: "progetti", at: url) }
+            #expect(throws: ConfigurationError.self) { try ConfigEditing.saving(invalid, replacing: "progetti", in: config) }
         }
-        try ConfigEditing.save(edited, replacing: "progetti", at: url)
-        #expect(try Configuration.load(from: url).job(named: "progetti")?.displayName == "progetti")
+        config = try ConfigEditing.saving(edited, replacing: "progetti", in: config)
+        #expect(config.job(named: "progetti")?.displayName == "progetti")
 
         var renamed = edited
         renamed.name = "codice"
         renamed.profile = .critico
-        #expect(throws: ConfigurationError.self) { try ConfigEditing.save(renamed, replacing: "progetti", at: url) }
+        #expect(throws: ConfigurationError.self) { try ConfigEditing.saving(renamed, replacing: "progetti", in: config) }
         var broken = edited
         broken.sources = ["/System/Library"]
-        #expect(throws: ConfigurationError.self) { try ConfigEditing.save(broken, replacing: "progetti", at: url) }
-        #expect(try Configuration.load(from: url).job(named: "progetti") == edited)   // file left as it was
+        #expect(throws: ConfigurationError.self) { try ConfigEditing.saving(broken, replacing: "progetti", in: config) }
+        #expect(config.job(named: "progetti") == edited)   // left as it was
 
-        try ConfigEditing.remove(job: "progetti", at: url)
-        #expect(try Configuration.load(from: url).job(named: "progetti") == nil)
+        config = ConfigEditing.removing(job: "progetti", from: config)
+        #expect(config.job(named: "progetti") == nil)
         #expect(ConfigEditing.displayPath(URL(fileURLWithPath: NSHomeDirectory() + "/Documents")) == "~/Documents")
         #expect(ConfigEditing.displayPath(URL(fileURLWithPath: "/Volumes/VIDEO")) == "/Volumes/VIDEO")
     }
@@ -415,5 +413,73 @@ func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12
         // Not a pattern any more: a sibling it would have matched as a glob stays in.
         #expect(!FileScanner.isExcluded(home.appendingPathComponent("SerieTV/A Gundam X").path, patterns: patterns))
         #expect(ConfigEditing.setExcluded(anime, false, in: excludes).isEmpty)
+    }
+}
+
+@Suite struct SecretTerminalTests {
+    @Test func secretsAreShownOnlyToAPersonAtATerminal() {
+        #expect(SecretTerminal.refusal(outputIsTerminal: true, environment: [:]) == nil)
+        #expect(SecretTerminal.refusal(outputIsTerminal: false, environment: [:]) != nil)
+        #expect(SecretTerminal.refusal(outputIsTerminal: true, environment: ["CLAUDECODE": "1"]) != nil)
+    }
+}
+
+@Suite struct TrustedProgramTests {
+    @Test func aProgramMustCarryTheExpectedSignature() throws {
+        let tar = URL(fileURLWithPath: "/usr/bin/tar")
+        try TrustedProgram.checkSignature(of: tar, requirement: "anchor apple")
+        let hash = try #require(TrustedProgram.codeHash(of: tar))
+        #expect(throws: ProgramError.self) {
+            try TrustedProgram.checkSignature(of: tar, requirement: HelperTool.restic.requirement(leaf: String(repeating: "ab", count: 20), hash: hash))
+        }
+        #expect(throws: ProgramError.self) {
+            try TrustedProgram.checkSignature(of: tar, requirement: HelperTool.signingHelper.requirement(leaf: nil, hash: hash))
+        }
+        let tmp = TempDir()
+        let script = tmp.write("restic", "#!/bin/sh\necho fake\n")
+        #expect(throws: ProgramError.self) { try TrustedProgram.checkSignature(of: script, requirement: nil) }
+    }
+
+    @Test func aChangedProgramIsRefused() throws {
+        let tmp = TempDir(), copy = tmp.url.appendingPathComponent("tar")
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: copy)
+        try TrustedProgram.checkSignature(of: copy, requirement: "anchor apple")
+        let file = try FileHandle(forUpdating: copy)
+        let size = try file.seekToEnd()
+        // In several places: the file holds one program per architecture, with gaps between.
+        for part in 1..<16 {
+            try file.seek(toOffset: size / 16 * UInt64(part))
+            try file.write(contentsOf: Data(repeating: 0x41, count: 64))
+        }
+        try file.close()
+        #expect(throws: ProgramError.self) { try TrustedProgram.checkSignature(of: copy, requirement: "anchor apple") }
+    }
+
+    @Test func programsDoNotInheritTheEnvironment() throws {
+        setenv("RESTIC_PASSWORD_COMMAND_PROBE", "x", 1)
+        defer { unsetenv("RESTIC_PASSWORD_COMMAND_PROBE") }
+        let env = ProcessRunner.environment(["EXTRA": "1"])
+        #expect(env["RESTIC_PASSWORD_COMMAND_PROBE"] == nil)
+        #expect(env["PATH"] == "/usr/bin:/bin:/usr/sbin:/sbin")
+        #expect(env["EXTRA"] == "1")
+        #expect(env["HOME"] == UserAccount.home)
+    }
+
+    /// config.json chooses the arguments of the AWS helper, never another program.
+    @Test func credentialProcessNamesOnlyTheHelper() {
+        let allowed = CredentialProcessProvider.isAllowed
+        #expect(allowed(["aws_signing_helper", "credential-process", "--region", "eu-central-1"]))
+        #expect(allowed(["/Users/x/bin/aws_signing_helper", "credential-process"]))
+        #expect(allowed(["environment"]))
+        for other in [[], [""], ["/bin/sh", "credential-process"], ["aws_signing_helper"], ["aws_signing_helper", "serve"],
+                      ["environment", "x"]] {
+            #expect(!allowed(other), "\(other)")
+        }
+    }
+
+    @Test func tildeIsTheHomeOfTheAccount() {
+        #expect(expandTilde("~/Documents") == UserAccount.home + "/Documents")
+        #expect(expandTilde("~") == UserAccount.home)
+        #expect(expandTilde("/a/~/b") == "/a/~/b")
     }
 }

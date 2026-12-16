@@ -1,0 +1,6 @@
+# The programs inside BackupTool.app (Contents/Helpers): name, version, official download,
+# SHA-256 of the download. Read by scripts/fetch-helpers.sh, which refuses anything else.
+# Change it only with scripts/update-helpers.sh <name> <version>.
+restic 0.20.0 https://github.com/restic/restic/releases/download/v0.20.0/restic_0.20.0_darwin_arm64.bz2 0962c515acd9fb6937a658e9d8505200f72a6a0c6a2d334c0290b8002377dfb7
+age 1.4.0 https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-arm64.tar.gz 4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876
+aws_signing_helper 1.8.6 https://rolesanywhere.amazonaws.com/releases/1.8.6/Aarch64/MacOS/Sonoma/aws_signing_helper 56ee7a162249d0c2427e754ebcd6c9e5d672dc8b6a89623d67cfd4fd970e243c

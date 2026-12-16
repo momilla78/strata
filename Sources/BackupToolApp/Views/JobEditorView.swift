@@ -166,14 +166,14 @@ struct JobEditorView: View {
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(isNew ? "Add backup" : "Save") { save() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.name.isEmpty || (draft.sources.isEmpty && !draft.exportContacts && !draft.exportBirthdays))
+                    .disabled(model.approving || draft.name.isEmpty || (draft.sources.isEmpty && !draft.exportContacts && !draft.exportBirthdays))
             }
             .padding(16)
         }
         .frame(minWidth: 560, idealWidth: 620, minHeight: 640, idealHeight: 760)
         .confirmationDialog("Remove the backup \"\(original?.displayName ?? "")\"?", isPresented: $confirmingRemoval) {
             Button("Remove from the configuration", role: .destructive) {
-                if let original, model.removeJob(original) { dismiss() }
+                if let original { apply { await model.removeJob(original) } }
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -393,8 +393,16 @@ struct JobEditorView: View {
     }
 
     private func save() {
-        errors = model.saveJob(draft.job, replacing: original?.name)
-        if errors.isEmpty { dismiss() }
+        let job = draft.job
+        apply { await model.saveJob(job, replacing: original?.name) }
+    }
+
+    /// Waits for the approval, then closes the window or shows what went wrong.
+    private func apply(_ change: @escaping () async -> [String]) {
+        Task {
+            errors = await change()
+            if errors.isEmpty { dismiss() }
+        }
     }
 }
 

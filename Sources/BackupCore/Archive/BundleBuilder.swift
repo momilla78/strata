@@ -14,8 +14,9 @@ public struct BuiltBundle: Sendable {
 
 /// tar → age → encrypted file in the staging folder, with a manifest entry per file.
 public enum BundleBuilder {
+    /// Links go into the archive as links, not into the manifest (it lists file contents).
     /// `progress` gets the source bytes read so far, after each file.
-    public static func build(files: [FileEntry], to output: URL, cipher: AgeCipher,
+    public static func build(files: [FileEntry], links: [LinkEntry] = [], to output: URL, cipher: AgeCipher,
                              compress: Bool = false, progress: (Int64) -> Void = { _ in }) throws -> BuiltBundle {
         let entries: [ManifestEntry] = try cipher.encrypt(to: output, compress: compress) { handle in
             let tar = TarWriter(output: handle)
@@ -28,6 +29,9 @@ public enum BundleBuilder {
                                              sha256: result.sha256, problem: result.problem))
                 read += file.size
                 progress(read)
+            }
+            for link in links {
+                try tar.appendSymlink(name: link.archiveName, target: link.target, modified: link.modified)
             }
             try tar.finish()
             return entries

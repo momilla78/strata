@@ -1,4 +1,4 @@
-# How the Mac reaches AWS without a stored password (README, "How the Mac authenticates"):
+# How the Mac reaches AWS without a stored password:
 # the CA in roles-anywhere-ca.crt is the trust anchor; a certificate it signed, whose key
 # lives in the Mac's Keychain, is exchanged by aws_signing_helper for 12-hour credentials
 # of the backup-tool-mac role, which can only do what backup-tool-client allows.

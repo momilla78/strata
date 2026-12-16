@@ -51,7 +51,7 @@ things, one at a time.
 
 ## Way A — reinstall BackupTool
 
-1. **Tools**: `xcode-select --install`, then `brew install restic age awscli`
+1. **Tools**: `xcode-select --install`, then `brew install awscli` (restic and age come with the app)
 2. **Code**: `git clone` your copy of the repository. If it is not available, recover the
    project folder from the backup with Way B, if a backup holds it
 3. **Build**:
@@ -60,18 +60,27 @@ things, one at a time.
    scripts/build-app.sh
    cp -R .build/app/BackupTool.app /Applications/
    alias bt=/Applications/BackupTool.app/Contents/MacOS/backuptool
+   bt programs install    # asks for the administrator password
    ```
 4. **Put the keys back** (do not create new ones: the backups would become unreadable):
-   `bt keys import`, then paste the age key and the restic password
+   `bt keys import`, then paste the restic password. The age key is not stored: `config init`,
+   the restores of Critical and Archive and `catalog rebuild` ask for it
 5. **Configuration**: `bt config init`. If you recovered `infra/.env.local`, run
    `source infra/.env.local` first: account and ARNs go into the file. Otherwise, in
    `~/Library/Application Support/BackupTool/config.json` replace `000000000000` with the
    account id. To restore, SSO access is enough: in every S3 destination put
    ```json
-   "credentialProcess": ["/opt/homebrew/bin/aws", "configure", "export-credentials",
-                         "--profile", "backup-tool", "--format", "process"]
+   "credentialProcess": ["environment"]
    ```
-   and before every session run `aws sso login --profile backup-tool`
+   and in the terminal you restore from, again when the login expires:
+   ```bash
+   aws sso login --profile backup-tool
+   eval "$(aws configure export-credentials --profile backup-tool --format env)"
+   ```
+   This works in the terminal only, not in the app.
+
+   Then `bt config approve`: it shows the configuration and asks for the administrator password.
+   Nothing runs without it, and it is needed again after every change to the file
 6. **Restore** (always into a new folder, never over the originals):
    ```bash
    bt catalog rebuild <archive-job>  # Archive only: rebuilds the list of files
@@ -82,8 +91,11 @@ things, one at a time.
    48 hours, then run the same command again
 7. **Turn the automatic backups back on**: a new Roles Anywhere certificate for this Mac,
    signed with the CA (`scripts/create-mac-certificate.sh`, see the README). The
-   `credentialProcess` goes back to `aws_signing_helper`. Then `bt agent install` and *Full
+   `credentialProcess` goes back to `aws_signing_helper credential-process …` (`config init` writes
+   it with the ARNs). Then `bt config approve`, `bt agent install` and *Full
    Disk Access* for BackupTool in System Settings
+   Then `scripts/run-as-agent.sh <job>` with the job that saves the contacts, while you are at the
+   Mac: the agent has its own permissions for Contacts and Calendars, and at night nobody answers
 
 ## Way B — without BackupTool
 
@@ -93,7 +105,8 @@ Download `restic`, `age`, `age-keygen` (Apple silicon) from `recovery-kit/`, or 
 them with `brew install restic age`.
 
 ```bash
-mkdir ~/kit && cd ~/kit
+mkdir ~/kit
+cd ~/kit
 aws s3 cp s3://backup-tool-archive-<id>/recovery-kit/ . --recursive --profile backup-tool
 chmod +x restic age age-keygen
 xattr -d com.apple.quarantine restic age age-keygen 2>/dev/null   # if downloaded with a browser
@@ -177,6 +190,90 @@ aws s3 cp s3://backup-tool-archive-<id>/history/monthly/<job>/<date>.tgz.age . -
 ```bash
 rm -P ~/kit/identity.txt
 ```
+
+## If the backups were deleted or encrypted on S3
+
+For when the Mac's AWS credentials were stolen, or ransomware reached the buckets. Nothing is
+lost at once: a delete only hides an object and an overwrite leaves the old version below the
+new one. **There is a deadline**: old versions stay 90 days in the restic bucket and 30 days
+in the critico one. The archive bucket does not let the Mac delete at all.
+
+1. **Stop the access first.** AWS console → IAM Roles Anywhere → *Trust anchors* → disable.
+   Credentials already given out last up to 12 hours more: IAM → role `backup-tool-mac` →
+   *Revoke active sessions*. Then stop the Mac's backups (`bt agent uninstall`)
+2. **Find out when it started**: the last good backup in the Slack channel or in the history
+3. **Look, then bring back** (times are UTC, from a checkout of the repository, with the SSO
+   login and never with the Mac's certificate; it needs `aws` and `jq`):
+   ```bash
+   aws sso login --profile backup-tool
+   scripts/undelete.sh --dry-run --since 2026-01-31T03:00:00 backup-tool-restic-<id> restic/<job>/
+   scripts/undelete.sh --since 2026-01-31T03:00:00 backup-tool-restic-<id> restic/<job>/
+   # only if objects were overwritten too:
+   scripts/undelete.sh --restore-overwritten 2026-01-31T03:00:00 backup-tool-restic-<id> restic/<job>/
+   ```
+   The same for `backup-tool-critico-<id>` and `critico/<job>/`. Always give `--since`:
+   restic and the retention delete on purpose every night. Objects over 5 GB that were
+   overwritten are not copied by the script: in the console, delete the newer version
+4. **Check**: `restic check` on every repository (Way B, *Active*), then a test restore
+5. Only then a new certificate for the Mac, and the trust anchor enabled again
+
+Without the repository: in the S3 console turn on *Show versions* and delete the *Delete
+marker* rows.
+
+## If the backup account is gone
+
+⚠️ **This works only if you set up the optional vault** (`infra/vault`, a second AWS account) **and
+verified the first copy.** Without them there is no second copy.
+
+For when the `backup-tool` account is closed, suspended or taken over. The vault account holds a
+second copy (`infra/vault`) that nobody can delete before its lock ends, not even its
+administrators: **90 days** from the arrival for the daily backups, 180 for the Archive.
+
+| Bucket in the vault | What is in it | How it gets there |
+|---|---|---|
+| `backup-vault-restic-<vault>` | Active, as in the original | By itself, within minutes |
+| `backup-vault-critico-<vault>` | Critical, as in the original | By itself, within minutes |
+| `backup-vault-archive-<vault>` | **Only the chosen Archive jobs**, the yearly history, the kit | By hand (`scripts/copy-to-vault.py`) |
+
+⚠️ **The limit of this copy**: both accounts are in one AWS Organization with one payer. If the
+whole organisation is closed, suspended for an unpaid bill, or its management account is taken
+over, both copies are at risk. After the lock ends, an administrator of the vault can delete too.
+
+1. **Access**: `aws configure sso` for the vault account, profile `backup-vault`, region
+   `eu-central-1`, then `aws sso login --profile backup-vault`
+2. **Programs**: `recovery-kit/` in `backup-vault-archive-<vault>`, as in Way B
+3. **Were the backups deleted first?** Deletes reach the vault too, as markers that hide an
+   object; the version below stays 90 days. If the snapshots look wrong, bring them back there:
+   ```bash
+   AWS_PROFILE=backup-vault scripts/undelete.sh --dry-run --since 2026-01-31T03:00:00 backup-vault-restic-<vault> restic/<job>/
+   ```
+4. **Active**: as in Way B, with the other bucket and without writing a lock:
+   ```bash
+   eval "$(aws configure export-credentials --profile backup-vault --format env)"
+   export RESTIC_REPOSITORY="s3:https://s3.eu-central-1.amazonaws.com/backup-vault-restic-<vault>/restic/<job>"
+   ~/kit/restic --no-lock snapshots
+   ~/kit/restic --no-lock restore latest --target ~/Restore
+   ```
+5. **Critical**: as in Way B, from `backup-vault-critico-<vault>` with `--profile backup-vault`
+6. **Archive and yearly history**: as in Way B (temporary copy, up to 48 hours), from
+   `backup-vault-archive-<vault>` with `--profile backup-vault`
+
+The daily copies are in Glacier Instant Retrieval: readable at once, 0.03 $/GB to read.
+
+**Test it** after the first copy and once a year, on a small job: steps 1, 2 and 4 on the smallest
+Active job, 5 on a Critical one, 6 on the smallest bundle of one Archive job. Compare the files
+with the originals. A copy never restored is not a copy yet.
+
+### The vault copy is late
+
+The watchdog says that objects are not in the vault after some days:
+
+- **restic or critico**: the replication fails. `aws s3api head-object` on a recent object of the
+  original says `"ReplicationStatus": "FAILED"`. Look at the role `backup-vault-replication` and at
+  the policy of the vault bucket (`terraform plan` in `infra/vault`). Failed objects are not tried
+  again: when it is fixed, `scripts/copy-to-vault.py daily --apply` copies them
+- **archive**: run `scripts/copy-to-vault.py archive`, then with `--apply`, twice within the days
+  it says (Deep Archive needs up to 48 hours in between)
 
 ## Restore costs
 

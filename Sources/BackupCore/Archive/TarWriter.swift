@@ -81,6 +81,11 @@ public final class TarWriter {
         return TarEntryResult(path: name, size: written, sha256: digest, problem: problem)
     }
 
+    /// A symbolic link, stored as a link (its target is not read).
+    public func appendSymlink(name: String, target: String, modified: Date) throws {
+        try writeHeader(name: name, size: 0, modified: modified, mode: 0o755, link: target)
+    }
+
     /// Two empty blocks mark the end of a tar archive.
     public func finish() throws {
         try writeZeros(Self.block * 2)
@@ -88,14 +93,16 @@ public final class TarWriter {
 
     // MARK: Headers
 
-    private func writeHeader(name: String, size: Int64, modified: Date, mode: Int) throws {
+    private func writeHeader(name: String, size: Int64, modified: Date, mode: Int, link: String? = nil) throws {
         let mtime = Int64(max(0, modified.timeIntervalSince1970))
         let nameBytes = Array(name.utf8)
+        let longLink = link.map { $0.utf8.count > 100 || !$0.allSatisfy(\.isASCII) } ?? false
         let needsPax = nameBytes.count > 100 || !name.allSatisfy { $0.isASCII }
-            || size > 0o77777777777
+            || size > 0o77777777777 || longLink
         if needsPax {
             var records = Data()
             records.append(Self.paxRecord("path", name))
+            if let link, longLink { records.append(Self.paxRecord("linkpath", link)) }
             if size > 0o77777777777 { records.append(Self.paxRecord("size", String(size))) }
             records.append(Self.paxRecord("mtime", String(mtime)))
             let paxName = "PaxHeader/" + String(name.unicodeScalars.filter { $0.isASCII && $0 != "/" }
@@ -105,12 +112,18 @@ public final class TarWriter {
             try output.write(contentsOf: records)
             try padToBlock(Int64(records.count))
         }
-        let shortName = needsPax ? String(decoding: nameBytes.prefix(100).filter { $0 < 0x80 }, as: UTF8.self) : name
+        let shortName = needsPax ? Self.ascii(name) : name
         try output.write(contentsOf: Self.header(name: shortName, size: min(size, 0o77777777777),
-                                                 mtime: mtime, mode: mode, type: "0"))
+                                                 mtime: mtime, mode: mode, type: link == nil ? "0" : "2",
+                                                 link: Self.ascii(link ?? "")))
     }
 
-    static func header(name: String, size: Int64, mtime: Int64, mode: Int, type: Character) -> Data {
+    /// What fits in an old-style header field; the full value is in the pax records.
+    private static func ascii(_ text: String) -> String {
+        String(decoding: text.utf8.prefix(100).filter { $0 < 0x80 }, as: UTF8.self)
+    }
+
+    static func header(name: String, size: Int64, mtime: Int64, mode: Int, type: Character, link: String = "") -> Data {
         var block = [UInt8](repeating: 0, count: Self.block)
         func put(_ string: String, at offset: Int, length: Int) {
             for (i, byte) in string.utf8.prefix(length).enumerated() { block[offset + i] = byte }
@@ -126,6 +139,7 @@ public final class TarWriter {
         octal(mtime, at: 136, length: 12)
         for i in 148..<156 { block[i] = 0x20 }  // checksum field counts as spaces
         block[156] = type.asciiValue ?? 0x30
+        put(link, at: 157, length: 100)
         put("ustar", at: 257, length: 6)
         put("00", at: 263, length: 2)
         let checksum = block.reduce(0) { $0 + Int($1) }

@@ -13,10 +13,12 @@
 # Usage: scripts/check-public.sh [<git rev-list arguments>]   (default: HEAD, whole history)
 #
 # Checks:
-#   patterns, always: AWS account ids (12 digits), email addresses, macOS home paths,
-#     Slack webhook URLs, AWS access keys, private keys (a line that is exactly a PEM
-#     header, or an age identity); obvious placeholders (name@, /Users/m) are skipped; commit author and committer
-#     must use a noreply address.
+#   patterns, always: AWS account ids (12 digits), email addresses, macOS and Linux home
+#     paths, Slack webhook URLs, AWS access keys, GitHub and Slack tokens, CloudFront
+#     hosts, private keys (a line that is exactly a PEM header, or an age identity);
+#     obvious placeholders (name@, /Users/m, /home/runner) are skipped. Commit author
+#     and committer must use a noreply address, and their names must be one of the
+#     public handles below or stay clear of the denylist.
 #   denylist, when given: PUBLIC_DENYLIST_FILE (a file) or PUBLIC_DENYLIST (its content,
 #     as a CI secret). One term per line, whole word, case-insensitive; blank lines and
 #     lines starting with # are ignored. Checked in file contents, file names and
@@ -43,8 +45,19 @@ builtin_allow='111122223333
 123456789012
 000000000000
 AKIAIOSFODNN7EXAMPLE'
+# Commit author and committer names that are public by choice. Checked before the
+# denylist, which may hold them: published history is never rewritten, so a handle
+# already in it must never start failing the check.
+public_names='momilla78
+momillalab
+GitHub
+dependabot[bot]
+github-actions[bot]'
 allow="$work/allow"
-{ echo "$builtin_allow"; [[ -f .public-allow ]] && grep -v -e '^#' -e '^$' .public-allow || true; } > "$allow"
+{
+  echo "$builtin_allow"
+  if [[ -f .public-allow ]]; then grep -v -e '^#' -e '^$' .public-allow || true; fi
+} > "$allow"
 
 deny="$work/deny"
 if [[ -n "${PUBLIC_DENYLIST_FILE:-}" ]]; then
@@ -63,7 +76,7 @@ fi
 
 # A file path is shown unless it matches the denylist and we are not verbose.
 show_path() {
-  if [[ -s "$deny" && "${PUBLIC_CHECK_VERBOSE:-}" != 1 ]] && printf '%s\n' "$1" | grep -q -i -w -F -f "$deny"; then
+  if [[ -s "$deny" && "${PUBLIC_CHECK_VERBOSE:-}" != 1 ]] && grep -q -i -w -F -f "$deny" <<< "$1"; then
     echo "[path withheld: it matches the denylist]"
   else
     echo "$1"
@@ -74,7 +87,11 @@ show_path() {
 patterns='aws-account-id|[0-9]{12,}
 email|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}
 home-path|/Users/[A-Za-z0-9._-]+
+linux-home|(^|[[:space:]=:(`"'\''])/home/[A-Za-z0-9._-]+
 slack-webhook|hooks\.slack\.com/services/T[A-Za-z0-9]{6,}
+slack-token|xox[abpors]-[A-Za-z0-9-]{10,}
+github-token|(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}
+cloudfront-host|[a-z0-9]{13,14}\.cloudfront\.net
 aws-access-key|(AKIA|ASIA)[0-9A-Z]{16}
 private-key|^-----BEGIN [A-Z ]*PRIVATE KEY-----[[:space:]]*$|AGE-SECRET-KEY-1[0-9A-Z]{10,}'
 
@@ -86,7 +103,7 @@ keep() {
     aws-account-id) [[ ${#match} -eq 12 ]] ;;
     email)
       local user="${match%%@*}" domain
-      domain="$(printf '%s' "${match#*@}" | tr 'A-Z' 'a-z')"
+      domain="$(printf '%s' "${match#*@}" | tr '[:upper:]' '[:lower:]')"
       case "$domain" in
         example.com|example.org|example.net|*.example|*.example.com|users.noreply.github.com) return 1 ;;
         *.png|*.jpg|*.jpeg|*.svg|*.webp|*.gif) return 1 ;;   # icon@2x.png
@@ -97,6 +114,10 @@ keep() {
       local name="${match#/Users/}"
       [[ ${#name} -le 2 ]] && return 1   # /Users/m in a test fixture
       case "$name" in Shared|you|example|USER|username|runner) return 1 ;; esac ;;
+    linux-home)   # not after a host: console.example.com/home/dashboard is a URL
+      local name="${match#*/home/}"
+      [[ ${#name} -le 2 ]] && return 1
+      case "$name" in runner|user|you|example|username|ubuntu|USER) return 1 ;; esac ;;
     *) return 0 ;;
   esac
 }
@@ -131,6 +152,14 @@ while IFS= read -r commit; do
       *) printf '%s\t(commit metadata)\t%s\n' "$short" "author-or-committer-email" >> "$hits" ;;
     esac
   done
+  for name in "$(git log -1 --format=%an "$commit")" "$(git log -1 --format=%cn "$commit")"; do
+    # Here-strings, not pipes: under pipefail `printf | grep -q` can fail on SIGPIPE
+    # when grep exits early, and a match would be read as no match.
+    grep -q -x -F -e "$name" <<< "$public_names" && continue
+    if [[ -s "$deny" ]] && grep -q -i -w -F -f "$deny" <<< "$name"; then
+      printf '%s\t(commit metadata)\t%s\n' "$short" "author-or-committer-name" >> "$hits"
+    fi
+  done
   message="$(git log -1 --format=%B "$commit")"
   while IFS='|' read -r category regex; do
     printf '%s\n' "$message" | grep -o -E -e "$regex" 2>/dev/null |
@@ -138,7 +167,7 @@ while IFS= read -r commit; do
         keep "$category" "$match" && printf '%s\t(commit message)\t%s\n' "$short" "$category" >> "$hits"
       done || true
   done <<< "$patterns"
-  if [[ -s "$deny" ]] && printf '%s\n' "$message" | grep -q -i -w -F -f "$deny"; then
+  if [[ -s "$deny" ]] && grep -q -i -w -F -f "$deny" <<< "$message"; then
     printf '%s\t(commit message)\t%s\n' "$short" "denylist" >> "$hits"
   fi
 done <<< "$commits"

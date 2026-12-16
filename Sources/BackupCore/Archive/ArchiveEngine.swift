@@ -148,7 +148,7 @@ public final class ArchiveEngine {
         try save(plan, to: planURL)
         try save([String: BundleState](), to: journalURL)
         var problems = scan.problems
-        if scan.skippedLinks > 0 { problems.append("\(scan.skippedLinks) symbolic links not archived") }
+        if !scan.links.isEmpty { problems.append("\(scan.links.count) symbolic links not archived") }
         return (plan, problems)
     }
 
@@ -323,8 +323,8 @@ public final class ArchiveEngine {
 
     /// Restores a bundle (or some of its files) into `destination`. From Deep Archive this
     /// takes two calls: the first asks AWS for a temporary copy (Bulk, up to 48 hours), a
-    /// later one downloads, verifies and extracts it.
-    public func restore(bundleId: String, to destination: URL, identity: String,
+    /// later one downloads, verifies and extracts it. Only the second evaluates `identity`.
+    public func restore(bundleId: String, to destination: URL, identity: @autoclosure () async throws -> String,
                         paths: [String] = []) async throws -> RestoreOutcome {
         guard let info = try await store.head(key: bundleKey(bundleId)) else {
             throw StorageError("bundle \(bundleId) not found on \(store.label)")
@@ -338,6 +338,7 @@ public final class ArchiveEngine {
         case .online, .restored:
             break
         }
+        let identity = try await identity()
         let manifest = try await manifest(bundleId: bundleId, identity: identity)
         let download = staging.appendingPathComponent("restore-\(bundleId).tar.age")
         try await store.download(key: bundleKey(bundleId), to: download)

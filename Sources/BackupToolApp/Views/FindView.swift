@@ -44,7 +44,10 @@ struct FindView: View {
             results
         }
         .padding(20)
-        .onDisappear { searching?.cancel() }
+        .onDisappear {
+            searching?.cancel()
+            model.forgetAgeKey()
+        }
     }
 
     @ViewBuilder private var results: some View {

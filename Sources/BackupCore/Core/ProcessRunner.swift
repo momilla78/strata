@@ -20,6 +20,36 @@ public struct ProcessError: Error, CustomStringConvertible {
     }
 }
 
+/// Reads a pipe while the process that writes to it runs. Reading only after the process has
+/// exited blocks for ever once it writes more than the pipe holds (64 KB).
+final class PipeCollector {
+    /// Shared with the handler, which keeps reading whatever happens to the collector.
+    private final class Buffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+
+        func append(_ read: () -> Data) -> Data {
+            lock.lock(); defer { lock.unlock() }
+            data.append(read())
+            return data
+        }
+    }
+
+    private let handle: FileHandle
+    private let buffer = Buffer()
+
+    init(_ pipe: Pipe) {
+        handle = pipe.fileHandleForReading
+        handle.readabilityHandler = { [buffer] handle in _ = buffer.append { handle.availableData } }
+    }
+
+    /// Everything written, as text. Call it after the process has exited.
+    func text() -> String {
+        handle.readabilityHandler = nil
+        return String(decoding: buffer.append { handle.readDataToEndOfFile() }, as: UTF8.self)
+    }
+}
+
 /// Runs external tools (restic, age, tar, security) with an argument vector, never through
 /// a shell: paths and patterns from the config reach the tool as single arguments, so a
 /// file name containing `;` or `$(...)` cannot become a command.
@@ -28,10 +58,11 @@ public enum ProcessRunner {
                            environment: [String: String] = [:],
                            stdin: Data? = nil,
                            onStdoutLine: ((String) -> Void)? = nil) throws -> ProcessResult {
+        try TrustedProgram.check(executable)
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
-        process.environment = mergedEnvironment(environment)
+        process.environment = Self.environment(environment)
 
         let out = Pipe(), err = Pipe()
         process.standardOutput = out
@@ -100,25 +131,15 @@ public enum ProcessRunner {
         return result
     }
 
-    static func mergedEnvironment(_ extra: [String: String]) -> [String: String] {
-        var env = ProcessInfo.processInfo.environment
-        // A launchd agent starts with a minimal PATH: Homebrew tools must stay reachable.
-        let path = env["PATH"] ?? "/usr/bin:/bin"
-        if !path.contains("/opt/homebrew/bin") {
-            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + path
-        }
+    /// What every program is started with: nothing inherited but the language and the
+    /// temporary folder. Variables set by whoever started this process (`RESTIC_…`, `AWS_…`,
+    /// a `PATH` with other programs in front) would change what restic, age and AWS do.
+    static func environment(_ extra: [String: String]) -> [String: String] {
+        var env = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": UserAccount.home,
+                   "USER": UserAccount.name, "LOGNAME": UserAccount.name]
+        let inherited = ProcessInfo.processInfo.environment
+        for key in ["TMPDIR", "LANG", "LC_ALL", "LC_CTYPE"] { env[key] = inherited[key] }
         for (key, value) in extra { env[key] = value }
         return env
-    }
-
-    /// Finds a tool in the usual install locations. A launchd agent does not inherit the
-    /// interactive PATH, so `which` is not enough.
-    public static func locate(_ name: String) -> URL? {
-        let candidates = ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin"]
-        for dir in candidates {
-            let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
-            if FileManager.default.isExecutableFile(atPath: url.path) { return url }
-        }
-        return nil
     }
 }

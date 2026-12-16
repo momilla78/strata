@@ -81,6 +81,13 @@ public struct NotificationState: Codable, Equatable, Sendable {
     public init() {}
 }
 
+/// What `BlockedNotice` already reported.
+public struct BlockedState: Codable, Equatable, Sendable {
+    var situation: String
+    var macOS: Bool?
+    var slack: Bool?
+}
+
 public struct AppState: Codable, Equatable, Sendable {
     public var jobs: [String: JobState] = [:]
     public var notifications = NotificationState()
@@ -90,6 +97,7 @@ public struct AppState: Codable, Equatable, Sendable {
     public var recoveryKitProblem: String?
     /// Folders under `watchedFolders` that no backup saves, from the agent's last check.
     public var uncovered: [String]?
+    public var blocked: BlockedState?
 
     public init() {}
 

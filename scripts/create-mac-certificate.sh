@@ -4,9 +4,9 @@
 #   source infra/.env.local      # the account and the three Roles Anywhere ARNs
 #   scripts/create-mac-certificate.sh
 #
-# What it does (README, "How the Mac authenticates"):
-#   1. installs aws_signing_helper 1.8.6, the official AWS credential helper, after checking
-#      its SHA256 against the value published by AWS
+# What it does:
+#   1. finds aws_signing_helper, the official AWS credential helper, where BackupTool installed
+#      it (`backuptool programs install`) and checks that Amazon signed it
 #   2. creates the Mac's private key and a certificate request (CN=backup-tool-mac)
 #   3. signs it with the CA key copied from your password manager: you type the CA passphrase
 #   4. imports key and certificate into the login Keychain, the key marked non-extractable
@@ -19,9 +19,6 @@
 # locked after every restart and the 3 a.m. backup would wait for a password nobody types.
 set -euo pipefail
 
-VERSION="1.8.6"
-URL="https://rolesanywhere.amazonaws.com/releases/${VERSION}/Aarch64/MacOS/Sonoma/aws_signing_helper"
-SHA256="56ee7a162249d0c2427e754ebcd6c9e5d672dc8b6a89623d67cfd4fd970e243c"
 CN="backup-tool-mac"
 DAYS=365
 REGION="eu-central-1"
@@ -33,8 +30,7 @@ BUCKET="backup-tool-critico-${TF_VAR_account_id:?$missing}"
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ca_cert="${MAC_CERT_CA:-$repo/infra/roles-anywhere-ca.crt}"   # MAC_CERT_CA, MAC_CERT_KEYCHAIN: tests only
-bin_dir="${BACKUPTOOL_HOME:-$HOME/Library/Application Support/BackupTool}/bin"
-helper="$bin_dir/aws_signing_helper"
+helper="/Library/Application Support/BackupTool/Helpers/aws_signing_helper"
 keychain="${MAC_CERT_KEYCHAIN:-$HOME/Library/Keychains/login.keychain-db}"
 
 [[ "$(uname -m)" == "arm64" ]] || { echo "This script is for Apple silicon Macs." >&2; exit 1; }
@@ -60,20 +56,11 @@ flush() { while IFS= read -r -t 1 _; do :; done; }
 pause() { flush; read -r -p "$1" _; }
 
 echo
-echo "Step 1/4 — aws_signing_helper ${VERSION}"
-mkdir -p "$bin_dir"
-if [[ -x "$helper" ]] && [[ "$(shasum -a 256 "$helper" | cut -d' ' -f1)" == "$SHA256" ]]; then
-  echo "           already installed and verified"
-else
-  curl -fsSL "$URL" -o "$work/aws_signing_helper"
-  got="$(shasum -a 256 "$work/aws_signing_helper" | cut -d' ' -f1)"
-  if [[ "$got" != "$SHA256" ]]; then
-    echo "           ❌ Checksum mismatch: downloaded $got, AWS publishes $SHA256. Not installed." >&2
-    exit 1
-  fi
-  install -m 755 "$work/aws_signing_helper" "$helper"
-  echo "           ✅ downloaded from AWS, checksum matches, installed in $helper"
-fi
+echo "Step 1/4 — aws_signing_helper"
+[[ -x "$helper" ]] || { echo "           ❌ Run \`backuptool programs install\` first (README, Setup)." >&2; exit 1; }
+codesign --verify --strict -R='identifier "com.amazon.aws.rolesanywhere" and anchor apple generic and certificate leaf[subject.OU] = "94KV3E626L"' \
+  "$helper" || { echo "           ❌ $helper is not signed by Amazon." >&2; exit 1; }
+echo "           ✅ installed, signed by Amazon"
 "$helper" version >/dev/null
 
 echo

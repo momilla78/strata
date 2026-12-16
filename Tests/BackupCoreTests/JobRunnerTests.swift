@@ -161,7 +161,7 @@ import Testing
         let runner = try f.runner([f.job(.critico), f.job(.attivo).renamed("posta")])
         _ = await runner.run(job: "lavoro", trigger: .manual)
         _ = await runner.run(job: "posta", trigger: .manual)
-        let restorer = Restorer(runner: runner, credentials: MemoryCredentialStore())
+        let restorer = Restorer(runner: runner)
         let critico = try await restorer.verify(job: "lavoro", maxDownloadBytes: 10)
         #expect(critico.bytesRead == 0)
         #expect(critico.message.contains("not downloaded"))
@@ -199,16 +199,16 @@ import Testing
         let runner = try f.runner([f.job(.attivo)], history: true)
         _ = await runner.run(job: "lavoro", trigger: .manual)
         let november = ISO8601DateFormatter().date(from: "2026-11-09T03:00:00Z")!
-        let first = await runner.monthlyHistory(now: november, calendar: utc)
+        let first = await runner.monthlyHistory(now: november)
         #expect(first.count == 1)
         #expect(first.first?.outcome == .success, "\(first.first?.problems ?? [])")
         #expect(first.first?.monthlyHistory == true)
         // Compressed: the 360 KB text file shrinks to far less.
         #expect((first.first?.bytesUploaded ?? .max) < 100_000)
         // Same month: nothing more. December: the yearly folder.
-        #expect(await runner.monthlyHistory(now: november.addingTimeInterval(3 * 86_400), calendar: utc).isEmpty)
+        #expect(await runner.monthlyHistory(now: november.addingTimeInterval(3 * 86_400)).isEmpty)
         let december = ISO8601DateFormatter().date(from: "2026-12-01T03:00:00Z")!
-        #expect(await runner.monthlyHistory(now: december, calendar: utc).count == 1)
+        #expect(await runner.monthlyHistory(now: december).count == 1)
 
         let files = FileManager.default.enumerator(atPath: f.disk.path)?.compactMap { $0 as? String } ?? []
         let monthly = try #require(files.first { $0.hasPrefix("history/monthly/lavoro/") && $0.hasSuffix(".tgz.age") })
@@ -216,7 +216,7 @@ import Testing
 
         let key = f.tmp.write("chiave.txt", try #require(testIdentity).identity + "\n")
         let target = f.tmp.sub("Restore")
-        let age = try #require(ProcessRunner.locate("age")).path
+        let age = try HelperTool.age.url().path
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         shell.arguments = ["-c", "\"$0\" -d -i \"$1\" \"$2\" | tar -xzf - -C \"$3\"",
@@ -226,6 +226,43 @@ import Testing
         #expect(shell.terminationStatus == 0)
         let restored = target.appendingPathComponent(String(f.source.path.dropFirst()) + "/Documenti/nota.txt")
         #expect(try String(contentsOf: restored, encoding: .utf8) == "ciao")
+    }
+
+    /// Around midnight the month in Italy is not the UTC month: one copy per month, in the
+    /// folder of the month it counts for.
+    @Test func monthlyCopyAroundMidnightCountsForOneMonthOnly() async throws {
+        let f = Fixture()
+        let runner = try f.runner([f.job(.attivo)], history: true)
+        _ = await runner.run(job: "lavoro", trigger: .manual)
+        func copies(_ area: String) -> Int {
+            let folder = f.disk.appendingPathComponent("history/\(area)/lavoro").path
+            return (try? FileManager.default.contentsOfDirectory(atPath: folder))?.filter { $0.hasSuffix(".tgz.age") }.count ?? 0
+        }
+        func at(_ text: String) -> Date { ISO8601DateFormatter().date(from: text)! }
+        // 1 December, 00:30 in Italy: still November's copy. Later that day: December's.
+        #expect(await runner.monthlyHistory(now: at("2026-12-01T00:30:00+01:00")).count == 1)
+        #expect(copies("monthly") == 1 && copies("yearly") == 0)
+        #expect(await runner.monthlyHistory(now: at("2026-12-02T03:00:00+01:00")).count == 1)
+        #expect(copies("monthly") == 1 && copies("yearly") == 1)
+        // 1 January, 00:30 in Italy: December already has its copy. The day after: January's.
+        #expect(await runner.monthlyHistory(now: at("2027-01-01T00:30:00+01:00")).isEmpty)
+        #expect(await runner.monthlyHistory(now: at("2027-01-01T03:00:00+01:00")).count == 1)
+        #expect(copies("monthly") == 2 && copies("yearly") == 1)
+    }
+
+    @Test func criticoKeepsSymbolicLinks() async throws {
+        let f = Fixture()
+        try FileManager.default.createSymbolicLink(atPath: f.source.path + "/link", withDestinationPath: "Documenti/nota.txt")
+        let runner = try f.runner([f.job(.critico)])
+        let record = try #require(await runner.run(job: "lavoro", trigger: .manual))
+        #expect(record.outcome == .success, "\(record.problems)")
+        let restorer = try testRestorer(runner)
+        let point = try #require(try await restorer.points(job: "lavoro").first)
+        let target = f.tmp.url.appendingPathComponent("restore")
+        _ = try await restorer.restore(job: "lavoro", point: point.id, to: target)
+        let link = target.path + f.source.path + "/link"
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link) == "Documenti/nota.txt")
+        #expect(try String(contentsOfFile: link, encoding: .utf8) == "ciao")
     }
 
     @Test func monthlyCopyWaitsForABackupAndRetriesAfterADay() {
@@ -251,7 +288,7 @@ import Testing
             .compactMap { $0 as? String }.first { $0.hasSuffix(".tar.age") })
         let key = f.tmp.write("chiave.txt", try #require(testIdentity).identity + "\n")
         let target = f.tmp.sub("Restore")
-        let age = try #require(ProcessRunner.locate("age")).path
+        let age = try HelperTool.age.url().path
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
         shell.arguments = ["-c", "\"$0\" -d -i \"$1\" \"$2\" | tar -xf - -C \"$3\"",
@@ -295,7 +332,7 @@ import Testing
         #expect(!alert.text.contains("gguf") && !alert.text.contains("/"))
 
         // One file is allowed: the next run backs it up and lists it as a large file.
-        try JobRunner.allowLargeFile(data, job: "lavoro", configURL: f.paths.config)
+        try JobRunner.allowingLargeFile(data, job: "lavoro", in: config).save(to: f.paths.config)
         let second = try #require(await runner().run(job: "lavoro", trigger: .manual))
         #expect(second.summary.contains("1 large file not backed up"))
         let after = try runner().stateStore.load()[job: "lavoro"]

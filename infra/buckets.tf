@@ -87,7 +87,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
   }
 
   # restic prune and Critico retention delete objects on purpose; with versioning they
-  # would stay billed as old versions. 30 days leaves time to notice a mistake.
+  # would stay billed as old versions. They are also what scripts/undelete.sh brings back if
+  # stolen credentials delete the backups: 90 days on restic, where everything else depends
+  # on them, 30 on critico, where each version is a full archive.
   dynamic "rule" {
     for_each = each.key == "archive" ? [] : [1]
     content {
@@ -95,7 +97,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
       status = "Enabled"
       filter {}
       noncurrent_version_expiration {
-        noncurrent_days = 30
+        noncurrent_days = each.key == "restic" ? 90 : 30
       }
     }
   }

@@ -58,7 +58,7 @@ public final class CriticoEngine {
         var scan = FileScanner.scan(sources: sources, excludes: job.excludes)
         scan.files.removeAll { skipping.contains($0.path) }
         report.problems = scan.problems
-        if scan.files.isEmpty {
+        if scan.files.isEmpty && scan.links.isEmpty {
             throw StorageError("nothing to back up: every source is missing or empty")
         }
         let stamp = ArchivePlanner.bundleStamp(now)
@@ -67,7 +67,8 @@ public final class CriticoEngine {
         try FileManager.default.ensureDirectory(staging)
         try ArchiveEngine.ensureRoom(for: ArchiveEngine.spaceNeeded(scan.files),
                                      available: ArchiveEngine.freeBytes(at: staging), label: "the full archive")
-        let built = try BundleBuilder.build(files: scan.files, to: file, cipher: cipher, compress: compress)
+        let built = try BundleBuilder.build(files: scan.files, links: scan.links, to: file, cipher: cipher,
+                                            compress: compress)
         report.problems += built.problems
 
         let bundleKey = folder + "\(stamp)\(suffix)"

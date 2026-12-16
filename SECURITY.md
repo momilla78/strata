@@ -18,7 +18,26 @@ reports are read.
 ## Design notes
 
 - Data is encrypted on the Mac (restic, age) before it is uploaded; AWS sees only ciphertext
-- No long-lived AWS keys: temporary credentials through IAM Roles Anywhere, with the Mac's
-  private key non-exportable in the Keychain
+- The age private key (Critical and Archive backups) is not stored on the Mac: a restore asks for
+  it and keeps it in memory only
+- No long-lived AWS keys: temporary credentials through IAM Roles Anywhere. The Mac's private key
+  cannot be copied out of the Keychain, but any process running as you can *use* it through
+  Amazon's `aws_signing_helper`, and get the same temporary credentials
+- The app has Full Disk Access, so what it copies, where, and with which programs is approved by an
+  administrator. The approved configuration and restic, age and `aws_signing_helper` (pinned
+  checksums) are in a folder owned by root. No job starts if `config.json` differs from the approved
+  copy, and owner, signature and code hash of a program are checked before every launch
+- The app has the hardened runtime and takes neither its data folder nor its programs from the
+  environment. It does not protect from code that is already root, or from approving a change that
+  is not yours
 - The Mac's role cannot delete in the Archive bucket, which has Object Lock
 - Notifications never contain file names, paths, mail subjects or contacts
+
+## Known risk: the Active backups
+
+The nightly run needs the restic password with nobody there, so it is in the login Keychain, where
+any process running as you can read it. With it, and the AWS credentials above, malicious code
+running as you can read every version kept in your **Active** backups: typically mail, documents,
+projects (with their `.env` files) and the history of AI assistants, files already deleted from
+the Mac included. It cannot read Critical and Archive backups. It is declared, not fixed: a
+confirmation in the app would be easy to go around.

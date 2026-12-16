@@ -44,11 +44,8 @@ public final class ResticRepository {
     public init(repository: String, cacheDirectory: URL, credentials: AWSCredentials? = nil,
                 passwordCommand: String? = Keychain.resticPasswordCommand, password: String? = nil,
                 binary: URL? = nil) throws {
-        guard let restic = binary ?? ProcessRunner.locate("restic") else {
-            throw CipherError(message: "restic is not installed: brew install restic")
-        }
         self.repository = repository
-        self.binary = restic
+        self.binary = try binary ?? HelperTool.restic.url()
         var env = ["RESTIC_REPOSITORY": repository, "RESTIC_CACHE_DIR": cacheDirectory.path,
                    "RESTIC_PROGRESS_FPS": "0.2"]
         if let password { env["RESTIC_PASSWORD"] = password } else if let passwordCommand {
@@ -156,21 +153,16 @@ public final class ResticRepository {
         try check(["check", "--read-data-subset=\(readDataSubset)"])
     }
 
-    public func restore(snapshot: String, to destination: URL, include: [String] = []) throws {
-        var arguments = ["restore", snapshot, "--target", destination.path]
-        for path in include { arguments += ["--include", path] }
-        try check(arguments)
-    }
-
     /// Restores exact paths (a folder brings everything under it). restic reads includes as
     /// patterns, so glob characters are escaped; the list goes through a file, because a
     /// selection can hold thousands of paths. Empty means the whole snapshot.
-    public func restore(snapshot: String, to destination: URL, exactPaths: [String]) throws {
-        guard !exactPaths.isEmpty else { return try restore(snapshot: snapshot, to: destination) }
+    public func restore(snapshot: String, to destination: URL, exactPaths: [String] = []) throws {
+        let restore = ["restore", snapshot, "--target", destination.path]
+        guard !exactPaths.isEmpty else { try check(restore); return }
         let list = FileManager.default.temporaryDirectory.appendingPathComponent("backuptool-include-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: list) }
         try Data(exactPaths.map { ConfigEditing.escapingGlob($0) + "\n" }.joined().utf8).write(to: list)
-        try check(["restore", snapshot, "--target", destination.path, "--include-file", list.path])
+        try check(restore + ["--include-file", list.path])
     }
 
     public func list(snapshot: String) throws -> [ResticEntry] {

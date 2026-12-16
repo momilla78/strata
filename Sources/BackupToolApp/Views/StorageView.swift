@@ -86,7 +86,7 @@ struct StorageView: View {
             HStack(alignment: .top, spacing: 28) {
                 figure("Stored", bytes(summary.bytes))
                 figure("Estimated cost", String(format: "$%.2f a month", cost))
-                figure("Old versions", bytes(old), note: "kept up to 30 days, billed")
+                figure("Old versions", bytes(old), note: "kept up to 90 days, billed")
             }
             costShare(groups(summary))
             VStack(alignment: .leading, spacing: 4) {

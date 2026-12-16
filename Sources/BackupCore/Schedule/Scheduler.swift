@@ -68,7 +68,7 @@ public enum LaunchAgent {
     public static let label = "com.momillalab.backuptool"
 
     public static var plistURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        URL(fileURLWithPath: UserAccount.home, isDirectory: true)
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
@@ -83,7 +83,6 @@ public enum LaunchAgent {
             "Nice": 10,
             "StandardOutPath": logs.appendingPathComponent("agent.log").path,
             "StandardErrorPath": logs.appendingPathComponent("agent.log").path,
-            "EnvironmentVariables": ["PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"],
         ]
         return try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
     }

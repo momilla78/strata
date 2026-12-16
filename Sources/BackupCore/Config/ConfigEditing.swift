@@ -1,15 +1,15 @@
 import Foundation
 
-/// Changes to config.json made from the app. Every change is validated as a whole before
-/// it is written, so the file on disk is never left invalid.
+/// Changes to the configuration made from the app. They start from the one in use, not from
+/// the file, so nothing that someone else wrote there comes along.
 public enum ConfigEditing {
     /// Adds a job, or replaces the job called `original`.
     ///
     /// Name, profile and destination of an existing job cannot change: the stored backups
     /// live under the job's name, in its profile's format, on its destination. Changing one
     /// of them would leave those backups behind without a job that knows them.
-    public static func save(_ job: Job, replacing original: String?, at url: URL) throws {
-        var config = try Configuration.load(from: url)
+    public static func saving(_ job: Job, replacing original: String?, in current: Configuration) throws -> Configuration {
+        var config = current
         if let original {
             guard let index = config.jobs.firstIndex(where: { $0.name == original }) else {
                 throw ConfigurationError(["the backup \"\(original)\" no longer exists in config.json"])
@@ -29,23 +29,23 @@ public enum ConfigEditing {
             }
             config.jobs.append(job)
         }
-        try config.save(to: url)
+        try config.validate()
+        return config
     }
 
     /// Removes a job from the configuration. Its stored backups stay where they are, and
     /// nothing is deleted: they are simply no longer updated.
-    public static func remove(job name: String, at url: URL) throws {
-        var config = try Configuration.load(from: url)
-        guard config.job(named: name) != nil else { return }
+    public static func removing(job name: String, from current: Configuration) -> Configuration {
+        var config = current
         config.jobs.removeAll { $0.name == name }
-        try config.save(to: url)
+        return config
     }
 
     /// A path for config.json: inside the home folder it is written with `~`, so the
     /// configuration reads the same on a new Mac with another user name.
     public static func displayPath(_ url: URL) -> String {
         let path = url.standardizedFileURL.path
-        let home = NSHomeDirectory()
+        let home = UserAccount.home
         if path == home { return "~" }
         return path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }

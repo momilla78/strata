@@ -308,13 +308,29 @@ public struct Configuration: Codable, Sendable, Equatable {
         destinations.first { $0.name == name }
     }
 
+    /// The configuration in use: config.json, only if it is what an administrator approved.
+    /// Everything that runs a job or reads a destination starts here. The file is read once,
+    /// so what is compared is what is used.
+    public static func approved(_ paths: AppPaths) throws -> Configuration {
+        let data = try read(paths.config)
+        let request = try paths.approvalRequest(for: data)
+        guard request.isEmpty else { throw NotApproved(request: request) }
+        return try decode(data)
+    }
+
     public static func load(from url: URL) throws -> Configuration {
-        let data: Data
+        try decode(read(url))
+    }
+
+    static func read(_ url: URL) throws -> Data {
         do {
-            data = try Data(contentsOf: url)
+            return try Data(contentsOf: url)
         } catch {
             throw ConfigurationError(["cannot read \(url.path): create it with `backuptool config init`"])
         }
+    }
+
+    static func decode(_ data: Data) throws -> Configuration {
         let config: Configuration
         do {
             config = try JSONDecoder.backup.decode(Configuration.self, from: data)
@@ -326,8 +342,13 @@ public struct Configuration: Codable, Sendable, Equatable {
     }
 
     public func save(to url: URL) throws {
+        try writeAtomically(encoded(), to: url)
+    }
+
+    /// As config.json is written, when it is valid.
+    public func encoded() throws -> Data {
         try validate()
-        try writeAtomically(try JSONEncoder.backup.encode(self), to: url)
+        return try JSONEncoder.backup.encode(self)
     }
 }
 

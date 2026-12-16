@@ -4,21 +4,40 @@ import Foundation
 /// iCloud/Drive: config, state, history, staging for archives.
 public struct AppPaths: Sendable {
     public let root: URL
+    /// Where the approved configuration is. Nil only in tests and in the demo of a debug
+    /// build: then config.json is used as it is.
+    let protected: ProtectedFolder?
 
     public init(root: URL) {
-        self.root = root
+        self.init(root: root, protected: nil)
     }
 
-    /// `BACKUPTOOL_HOME` moves everything elsewhere: a demo, or a second configuration,
-    /// without touching the real one.
-    public static var standard: AppPaths {
-        if let home = ProcessInfo.processInfo.environment["BACKUPTOOL_HOME"], home.hasPrefix("/") {
-            return AppPaths(root: URL(fileURLWithPath: home, isDirectory: true))
-        }
-        let base = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/BackupTool", isDirectory: true)
-        return AppPaths(root: base)
+    init(root: URL, protected: ProtectedFolder?) {
+        self.root = root
+        self.protected = protected
     }
+
+    /// In debug builds `BACKUPTOOL_HOME` moves everything elsewhere: a demo, or a second
+    /// configuration, without touching the real one. The installed app ignores it: it has Full
+    /// Disk Access, and any process could start it on a config.json of its own.
+    /// scripts/check-release-build.sh fails if this code gets into a release build.
+    public static let standard: AppPaths = {
+        #if DEBUG
+        if let home = ProcessInfo.processInfo.environment["BACKUPTOOL_HOME"], home.hasPrefix("/") {
+            FileHandle.standardError.write(Data("debug build: BACKUPTOOL_HOME replaces the real data folder\n".utf8))
+            // BACKUPTOOL_PROTECTED: a folder of yours in place of the administrator's, to try approvals.
+            let protected = ProcessInfo.processInfo.environment["BACKUPTOOL_PROTECTED"].map {
+                ProtectedFolder(url: URL(fileURLWithPath: $0, isDirectory: true), owner: getuid(), tools: [])
+            }
+            return AppPaths(root: URL(fileURLWithPath: home, isDirectory: true), protected: protected)
+        }
+        let protected = ProtectedFolder(url: ProtectedFolder.system.url, owner: 0, tools: [])
+        #else
+        let protected = ProtectedFolder.system
+        #endif
+        return AppPaths(root: URL(fileURLWithPath: UserAccount.home, isDirectory: true)
+            .appendingPathComponent("Library/Application Support/BackupTool", isDirectory: true), protected: protected)
+    }()
 
     public var config: URL { root.appendingPathComponent("config.json") }
     public var state: URL { root.appendingPathComponent("state.json") }
@@ -48,6 +67,15 @@ public struct AppPaths: Sendable {
                                                     attributes: [.posixPermissions: 0o700])
         }
     }
+}
+
+/// The account this process runs as, from the system's user database. Foundation's answers
+/// (`homeDirectoryForCurrentUser`, `NSHomeDirectory`, `~`) follow the `CFFIXED_USER_HOME`
+/// variable, which moves the configuration just like `BACKUPTOOL_HOME`.
+public enum UserAccount {
+    public static let home = entry.map { String(cString: $0.pointee.pw_dir) } ?? "/var/empty"
+    static let name = entry.map { String(cString: $0.pointee.pw_name) } ?? ""
+    private static var entry: UnsafeMutablePointer<passwd>? { getpwuid(getuid()) }
 }
 
 extension FileManager {

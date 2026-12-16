@@ -42,19 +42,14 @@ extension Configuration {
 extension AgeCipher {
     /// The public recipient of an identity, via `age-keygen -y`.
     public static func recipient(forIdentity identity: String) throws -> String {
-        guard let keygen = ProcessRunner.locate("age-keygen") else {
-            throw CipherError(message: "age-keygen is not installed: brew install age")
-        }
-        return try ProcessRunner.check(keygen, ["-y"], stdin: Data((identity + "\n").utf8))
+        try ProcessRunner.check(HelperTool.ageKeygen.url(), ["-y"], stdin: Data((identity + "\n").utf8))
             .stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 
 /// The Mac's way into AWS: the values of `terraform output roles_anywhere` in infra/, kept in
-/// infra/.env.local (never in the repository), and the helper installed by
-/// scripts/create-mac-certificate.sh.
+/// infra/.env.local (never in the repository), and the helper inside the app.
 public struct RolesAnywhere: Sendable, Equatable {
-    public static let helper = AppPaths.standard.root.appendingPathComponent("bin/aws_signing_helper").path
     public static let region = "eu-central-1"
 
     public let account: String
@@ -84,7 +79,7 @@ public struct RolesAnywhere: Sendable, Equatable {
     }
 
     public var credentialProcess: [String] {
-        [Self.helper, "credential-process",
+        [HelperTool.signingHelper.rawValue, "credential-process",
          "--cert-selector", "Key=x509Subject,Value=CN=backup-tool-mac",
          "--trust-anchor-arn", trustAnchorArn, "--profile-arn", profileArn, "--role-arn", roleArn,
          "--session-duration", "43200", "--region", Self.region]

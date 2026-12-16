@@ -61,11 +61,11 @@ One backup strategy does not fit everything:
   launchd agent runs the schedule with the app closed, catches up after sleep, pauses on
   battery and keeps the Mac awake while a backup runs.
 - **Encryption on the Mac**: restic for Active, age with a public key for Critical and
-  Archive. The Mac only needs the public key to back up; the private key is needed only to
-  restore and lives in the Keychain.
+  Archive. The Mac only needs the public key to back up; the private key is not stored on
+  it: a restore asks for it.
 - **No stored AWS keys**: the Mac gets temporary credentials through
   **IAM Roles Anywhere**, with a certificate signed by your own CA and a private key that
-  cannot leave the Keychain. A stolen copy of the credentials in use expires within hours.
+  cannot be copied out of the Keychain. A stolen copy of the credentials in use expires within hours.
 - **Guards against losing what you have**: if the number of mails or contacts drops, or if
   more than 30% of the files change at once (ransomware encrypting in place), deleting old
   backups stops until you confirm from the app. The Archive bucket has Object Lock: not even
@@ -162,6 +162,7 @@ The choices that shape Strata, in plain terms:
 | `Tests/BackupCoreTests` | Swift Testing suite, with real restic and age where installed |
 | `infra/` | Terraform: buckets, Object Lock, lifecycle, client policy, Roles Anywhere, budget, watchdog |
 | `infra/watchdog/` | The watchdog Lambda (Python, standard library only) and its tests |
+| `infra/vault/` | **Optional**: Terraform for a second, locked copy in another AWS account, the vault. Daily backups are replicated, the archives you choose are copied with `scripts/copy-to-vault.py` |
 | `scripts/` | App bundle build, tests, CA and Mac certificate creation, the `.gitignore` check |
 | `docs/RECOVERY.md` | Emergency restore, with and without this tool |
 
@@ -169,7 +170,10 @@ The choices that shape Strata, in plain terms:
 
 - macOS 14 or later, Apple silicon
 - Swift 6 from the Command Line Tools (`xcode-select --install`); full Xcode is not needed
-- `brew install restic age` (checked with restic 0.20.0 and age 1.4.0)
+- An administrator account: the configuration and the programs are approved with its password
+- restic, age and `aws_signing_helper` come with the app, at the checksums of
+  `Support/helpers.lock` (`scripts/update-helpers.sh` changes version). `brew install restic age`
+  is needed only for the tests
 - An AWS account dedicated to the backups, with SSO access, and Terraform ≥ 1.5.7
 - Optional: a Slack incoming webhook for the notifications
 
@@ -184,29 +188,36 @@ aws sso login --profile backup-tool
 infra/bootstrap-state.sh                     # the Terraform state bucket and lock table, once
 scripts/create-ca.sh                         # your own CA for Roles Anywhere: key kept off the Mac
 eval "$(aws configure export-credentials --profile backup-tool --format env)"
-cd infra && terraform init && terraform plan -out=plan && terraform apply plan && cd ..
+cd infra
+terraform init
+terraform plan -out=plan
+terraform apply plan
+cd ..
 terraform -chdir=infra output roles_anywhere # put the three ARNs into infra/.env.local
 ```
 
 **2. The app**:
 
 ```bash
-scripts/create-signing-identity.sh           # optional: a stable local signature
+scripts/create-signing-identity.sh           # your signing certificate, in its own locked keychain
 scripts/build-app.sh
 cp -R .build/app/BackupTool.app /Applications/
 alias backuptool=/Applications/BackupTool.app/Contents/MacOS/backuptool
+backuptool programs install                  # restic, age and the AWS helper, owned by root
 
 source infra/.env.local
 scripts/create-mac-certificate.sh            # the Mac's Roles Anywhere certificate
-backuptool keys setup                        # age key + restic password in the Keychain
-backuptool keys recovery                     # copy both to paper and a password manager, NOW
-backuptool config init                       # config.json with example jobs and your buckets
-backuptool config validate
+backuptool keys setup                        # shows the age key ONCE: paper + password manager, NOW
+backuptool keys recovery                     # shows the restic password: copy that too
+backuptool config init                       # asks for the age key; config.json with example jobs
+backuptool config approve                    # after editing it: shows it, then asks for the administrator password
 backuptool agent install                     # the nightly schedule
 ```
 
 Then grant **Full Disk Access** to `BackupTool.app` and `Contents/MacOS/backuptool` in
-System Settings (needed for Mail, Google Drive and other protected folders), and edit the
+System Settings (needed for Mail, Google Drive and other protected folders). The nightly agent has
+its own permissions for Contacts and Calendars: if a job saves them, run it once with
+`scripts/run-as-agent.sh <job>` while you are at the Mac, and answer macOS. Edit the
 jobs from the app (**+**, **Edit…**) or in `~/Library/Application Support/BackupTool/config.json`.
 
 ⚠️ **Without the age key and the restic password the backups cannot be read by anyone.**
@@ -219,9 +230,10 @@ Keep the recovery copies off the Mac.
   organisation's management account.
 - `~/Library/Application Support/BackupTool/config.json`: destinations and jobs (sources,
   exclusions, schedule, retention, bandwidth, guards, large-file limits, watched folders).
-  Every change from the app is validated before it is written. `BACKUPTOOL_HOME` moves the
-  whole data folder, for a demo or a second configuration.
-- Keychain (service `BackupTool`): the age identity, the restic password, the Slack webhook.
+  Every change is validated, shown, and approved with the administrator password. `BACKUPTOOL_HOME` moves the
+  whole data folder for a demo, in debug builds only: the installed app ignores it.
+- Keychain (service `BackupTool`): the restic password and the Slack webhook. The age private
+  key is not stored.
 
 ## Usage
 
@@ -240,13 +252,12 @@ Restores always go into a new or empty folder.
 ## Try the interface without AWS
 
 ```bash
-scripts/build-app.sh && cp -R .build/app/BackupTool.app /Applications/
 scripts/make-demo.py /Users/Shared/StrataDemo
-open -n --env BACKUPTOOL_HOME=/Users/Shared/StrataDemo /Applications/BackupTool.app
+BACKUPTOOL_HOME=/Users/Shared/StrataDemo swift run BackupToolApp
 ```
 
 Eight invented backups, two weeks of history and an AWS summary, over a small invented home
-made of sparse files. The demo cannot reach AWS (its credential command is `/usr/bin/false`)
+made of sparse files. The demo cannot reach AWS (it has no role to get credentials with)
 and sends no notification.
 
 Two optional scenarios: `--guard-alarm` (most of Documents changed in one run: the guard
@@ -275,6 +286,11 @@ monthly slices). The *AWS storage* tab shows the real figure of your buckets.
 
 - Apple silicon and macOS 14+ only; built and tested with the Command Line Tools
 - The app is signed locally, not notarised: you build it yourself
+- **Malicious code running as you can read the Active backups**: the restic password must be
+  available at night, so it is in the login Keychain. That means every version kept of mail,
+  documents, projects (with their `.env` files) and AI assistant history. Critical and Archive
+  backups are out of its reach: see [SECURITY.md](SECURITY.md#known-risk-the-active-backups)
+- Without the signing certificate (ad hoc signature) Full Disk Access must be granted again after every build
 - Files open for writing can be copied in an inconsistent state (no APFS snapshots yet)
 - The content of Google Docs, Sheets and Slides is not saved, only their links
 - Restoring from Deep Archive takes 12–48 hours

@@ -37,12 +37,27 @@ public struct RestorePoint: Sendable, Identifiable, Equatable {
 /// One entry point to list and restore backups for any profile, shared by the CLI and
 /// the app.
 public struct Restorer {
-    let runner: JobRunner
-    let credentials: CredentialStore
+    /// Asks the person at the Mac for the age private key. It is not stored on this Mac:
+    /// reading Critico and Archivio data back needs someone who has it.
+    public typealias AgeKeyPrompt = @Sendable () async throws -> String
 
-    public init(runner: JobRunner, credentials: CredentialStore = Keychain()) {
+    let runner: JobRunner
+    private let askAgeKey: AgeKeyPrompt
+
+    /// Without `askAgeKey` nothing encrypted with age can be read: that is how the scheduled
+    /// runs work, with no one there to answer.
+    public init(runner: JobRunner, askAgeKey: @escaping AgeKeyPrompt = {
+        throw CipherError(message: "this needs the age key, which is not stored on this Mac")
+    }) {
         self.runner = runner
-        self.credentials = credentials
+        self.askAgeKey = askAgeKey
+    }
+
+    /// The age key, asked for only where data is about to be decrypted and checked before use.
+    private func identity() async throws -> String {
+        let identity = try await askAgeKey()
+        try AgeCipher.check(identity: identity, opens: runner.config.ageRecipient)
+        return identity
     }
 
     private func context(_ name: String) throws -> (Job, ResolvedDestination) {
@@ -133,12 +148,18 @@ public struct Restorer {
                 problems.append("\(destination) not reachable, not searched: \(names.joined(separator: ", ")) (\(error))")
             }
         }
+        // Asked once, before the searches start: every Critico backup opens with the same key.
+        var key: Swift.Result<String, Error>?
+        if searchable.contains(where: { $0.0.profile == .critico }) {
+            do { key = .success(try await identity()) } catch { key = .failure(error) }
+        }
+        let ageKey = key
         // All backups at once: restic reads one repository per process, the slowest sets the pace.
         // Plain tasks awaited in turn, not a task group: in the app (not the CLI) a group crashed
         // in TaskGroup::offer, every time, when the archives answered at once.
         let tasks = searchable.map { job, resolved in
             (job.name, Task { () -> Swift.Result<[FoundFile], Error> in
-                do { return .success(try await self.find(text, job: job, resolved: resolved)) } catch { return .failure(error) }
+                do { return .success(try await self.find(text, job: job, resolved: resolved, ageKey: ageKey)) } catch { return .failure(error) }
             })
         }
         var results: [(String, Swift.Result<[FoundFile], Error>)] = []
@@ -154,7 +175,8 @@ public struct Restorer {
     }
 
     /// `resolved` is nil for Archivio only, which reads its local manifests.
-    private func find(_ text: String, job: Job, resolved: ResolvedDestination?) async throws -> [FoundFile] {
+    private func find(_ text: String, job: Job, resolved: ResolvedDestination?,
+                      ageKey: Swift.Result<String, Error>?) async throws -> [FoundFile] {
         let name = job.name
         if job.profile != .archivio, resolved == nil { throw StorageError("destination \(job.destination) not reached") }
         func matches(_ path: String) -> Bool { (path as NSString).lastPathComponent.localizedCaseInsensitiveContains(text) }
@@ -171,7 +193,7 @@ public struct Restorer {
         case .critico:
             let engine = CriticoEngine(job: job, store: resolved!.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                        paths: runner.paths, keyPrefix: resolved!.keyPrefix)
-            let identity = try credentials.read(.ageIdentity)
+            guard let identity = try ageKey?.get() else { throw CipherError(message: "no age key") }
             found = []
             for snapshot in try await engine.snapshots() {
                 let manifest = try await engine.manifest(stamp: snapshot.stamp, identity: identity)
@@ -227,21 +249,20 @@ public struct Restorer {
         let (job, resolved) = try context(name)
         switch job.profile {
         case .attivo:
-            try restic(job, resolved).restore(snapshot: point, to: destination, include: paths)
+            try restic(job, resolved).restore(snapshot: point, to: destination, exactPaths: paths)
             runner.markRestoreTested(job: name)
             return .restored("Snapshot \(point) restored into \(destination.path)")
         case .critico:
-            let identity = try credentials.read(.ageIdentity)
+            let identity = try await identity()
             let engine = CriticoEngine(job: job, store: resolved.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                        paths: runner.paths, keyPrefix: resolved.keyPrefix)
             let count = try await engine.restore(stamp: point, to: destination, identity: identity, paths: paths)
             runner.markRestoreTested(job: name)
             return .restored("\(count) files restored into \(destination.path)")
         case .archivio:
-            let identity = try credentials.read(.ageIdentity)
             let engine = ArchiveEngine(job: job, store: resolved.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                        paths: runner.paths, keyPrefix: resolved.keyPrefix)
-            switch try await engine.restore(bundleId: point, to: destination, identity: identity, paths: paths) {
+            switch try await engine.restore(bundleId: point, to: destination, identity: try await identity(), paths: paths) {
             case .requested:
                 return .waiting("Request sent to Deep Archive: the bundle will be ready within 48 hours. Run the restore again later.")
             case .pending:
@@ -271,7 +292,7 @@ public struct Restorer {
             let resolved = try context(name).1
             let engine = CriticoEngine(job: job, store: resolved.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                        paths: runner.paths, keyPrefix: resolved.keyPrefix)
-            return try await engine.manifest(stamp: point, identity: try credentials.read(.ageIdentity))
+            return try await engine.manifest(stamp: point, identity: try await identity())
                 .entries.filter { $0.problem == nil }.map { BackupItem(path: $0.path, size: $0.size) }
         case .archivio:
             let catalog = try localArchive(job).catalog()
@@ -313,7 +334,7 @@ public struct Restorer {
         case .critico:
             let engine = CriticoEngine(job: job, store: resolved.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                        paths: runner.paths, keyPrefix: resolved.keyPrefix)
-            _ = try await engine.restore(stamp: point, to: destination, identity: try credentials.read(.ageIdentity),
+            _ = try await engine.restore(stamp: point, to: destination, identity: try await identity(),
                                          paths: everything ? [] : paths)
             result = .restored("\(items.count) files restored into \(destination.path)")
         case .archivio:
@@ -375,7 +396,7 @@ public struct Restorer {
             return .waiting("Deep Archive is preparing \(requested + preparing) of \(byBundle.count) bundles "
                             + "(\(requested) asked now). They are ready within 48 hours: restore the same files again then.")
         }
-        let identity = try credentials.read(.ageIdentity)
+        let identity = try await identity()
         var count = 0
         for (bundle, files) in byBundle.sorted(by: { $0.key < $1.key }) {
             guard case .restored(let restored) = try await engine.restore(bundleId: bundle, to: destination, identity: identity,
@@ -394,7 +415,7 @@ public struct Restorer {
         guard job.profile == .archivio else { throw ConfigurationError(["\(name) is not an archivio job"]) }
         let engine = ArchiveEngine(job: job, store: resolved.store, cipher: try AgeCipher(recipient: runner.config.ageRecipient),
                                    paths: runner.paths, keyPrefix: resolved.keyPrefix)
-        return try await engine.rebuildCatalog(identity: try credentials.read(.ageIdentity))
+        return try await engine.rebuildCatalog(identity: try await identity())
     }
 
     /// What a check found, and how much it downloaded (to keep within the free transfer).
@@ -461,12 +482,12 @@ public struct Restorer {
 /// proposes `~/Restore`, and you may still choose the synced folder on purpose.
 public enum SyncedFolders {
     /// The default place for restores: in the home folder, synced by nothing.
-    public static func safeRestoreRoot(home: String = NSHomeDirectory()) -> URL {
+    public static func safeRestoreRoot(home: String = UserAccount.home) -> URL {
         URL(fileURLWithPath: home, isDirectory: true).appendingPathComponent("Restore", isDirectory: true)
     }
 
     /// The service that syncs `url`, or nil when it stays on this Mac only.
-    public static func service(for url: URL, home: String = NSHomeDirectory(),
+    public static func service(for url: URL, home: String = UserAccount.home,
                                fileManager: FileManager = .default) -> String? {
         let path = url.resolvingSymlinksInPath().standardizedFileURL.path
         let cloudStorage = home + "/Library/CloudStorage/"

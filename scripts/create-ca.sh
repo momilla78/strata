@@ -5,7 +5,7 @@
 #   scripts/create-ca.sh --certificate-only   the key is already in the password manager: rebuild
 #                                             only the certificate from it
 #
-# What the full run does (README, "How the Mac authenticates"):
+# What the full run does:
 #   1. generates the CA key and encrypts it at once with a passphrase you type:
 #      the key never touches the disk in clear
 #   2. shows the encrypted key, to be pasted into a secure note of your password manager

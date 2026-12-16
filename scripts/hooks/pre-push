@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Git pre-push hook: main only receives code that passes the tests. The Swift tests do not
+# run in CI on a private repository (macOS minutes are paid), so this is where they run.
+#
+# Once per checkout:  git config core.hooksPath scripts/hooks
+#
+# Git gives one line per ref on stdin: <local ref> <local sha> <remote ref> <remote sha>.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+while read -r _ local_sha remote_ref _; do
+  [[ "$remote_ref" == refs/heads/main ]] || continue
+  # The tests run on the working tree: it must be the commit being pushed.
+  if [[ "$local_sha" != "$(git rev-parse HEAD)" || -n "$(git status --porcelain)" ]]; then
+    echo "pre-push: check out the commit you are pushing to main, with no uncommitted changes" >&2
+    exit 1
+  fi
+  scripts/test.sh < /dev/null || { echo "pre-push: the tests fail, main was not pushed" >&2; exit 1; }
+done

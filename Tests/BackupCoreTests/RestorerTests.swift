@@ -19,8 +19,7 @@ import Testing
         let runner = try f.runner([f.job(profile)])
         let record = try #require(await runner.run(job: "lavoro", trigger: .manual))
         #expect(record.outcome == .success, "\(record.problems)")
-        let store = MemoryCredentialStore([.ageIdentity: try #require(testIdentity).identity])
-        return (runner, Restorer(runner: runner, credentials: store), f)
+        return (runner, try testRestorer(runner), f)
     }
 
     @Test func restoresEveryProfileIntoANewFolder() async throws {
@@ -45,8 +44,7 @@ import Testing
             var job = f.job(profile)
             if profile != .archivio { job.retention = Retention(daily: 7, weekly: 0, monthly: 0) }
             let runner = try f.runner([job])
-            let credentials = MemoryCredentialStore([.ageIdentity: try #require(testIdentity).identity])
-            let restorer = Restorer(runner: runner, credentials: credentials)
+            let restorer = try testRestorer(runner)
             _ = await runner.run(job: "lavoro", trigger: .manual)
             // Points are named to the second.
             try await Task.sleep(for: .seconds(1.1))
@@ -73,6 +71,77 @@ import Testing
             let note = target.appendingPathComponent(String(old.path.dropFirst()))
             #expect(try String(contentsOf: note, encoding: .utf8) == "ciao", "\(profile)")
         }
+    }
+
+    /// `restore --path`: the path is that file only, not a pattern that also matches others.
+    @Test func restoresExactPathsFromTheCommandLine() async throws {
+        for profile in [ProfileKind.attivo, .critico] {
+            let f = JobRunnerTests.Fixture()
+            f.tmp.write("Documenti/a[x].txt", "wanted", in: f.source)
+            f.tmp.write("Documenti/ax.txt", "not wanted", in: f.source)
+            let runner = try f.runner([f.job(profile)])
+            _ = await runner.run(job: "lavoro", trigger: .manual)
+            let restorer = try testRestorer(runner)
+            let point = try #require(try await restorer.points(job: "lavoro").first)
+            let target = f.tmp.url.appendingPathComponent("restore")
+            _ = try await restorer.restore(job: "lavoro", point: point.id, to: target,
+                                           paths: [f.source.path + "/Documenti/a[x].txt"])
+            let folder = target.path + f.source.path + "/Documenti"
+            #expect(try FileManager.default.contentsOfDirectory(atPath: folder) == ["a[x].txt"], "\(profile)")
+        }
+    }
+
+    /// The key is asked for only where data is decrypted, once, and checked before use.
+    @Test func asksForTheAgeKeyOnlyWhenNeeded() async throws {
+        let identity = try #require(testIdentity).identity
+        for profile in ProfileKind.allCases {
+            let (runner, _, f) = try await setup(profile)
+            let asked = Counter()
+            let restorer = Restorer(runner: runner, askAgeKey: { asked.add(); return identity })
+            let point = try #require(try await restorer.points(job: "lavoro").first)
+            #expect(try await restorer.verify(job: "lavoro").isEmpty == false)
+            #expect(asked.value == 0, "\(profile)")
+            _ = try await restorer.contents(job: "lavoro", point: point.id)
+            #expect(asked.value == (profile == .critico ? 1 : 0), "\(profile)")
+            _ = await restorer.find("nota", in: ["lavoro"])
+            #expect(asked.value == (profile == .critico ? 2 : 0), "\(profile)")
+            _ = try await restorer.restore(job: "lavoro", point: point.id, to: f.tmp.url.appendingPathComponent("r"))
+            #expect(asked.value == [.attivo: 0, .critico: 3, .archivio: 1][profile], "\(profile)")
+        }
+    }
+
+    @Test func aWrongOrMissingAgeKeyRestoresNothing() async throws {
+        let wrong = try AgeCipher.generateIdentity().identity
+        // In two parts: secret scanners take the whole string for a real key.
+        let truncated = "AGE-SECRET-KEY-" + "1TRUNCATED"
+        for profile in [ProfileKind.critico, .archivio] {
+            let (runner, _, f) = try await setup(profile)
+            let point = try #require(try await Restorer(runner: runner).points(job: "lavoro").first)
+            let target = f.tmp.url.appendingPathComponent("restore")
+            for key in [wrong, "not a key", truncated] {
+                let error = await #expect(throws: CipherError.self) {
+                    _ = try await Restorer(runner: runner, askAgeKey: { key })
+                        .restore(job: "lavoro", point: point.id, to: target)
+                }
+                #expect(error?.message.contains(key) == false)
+            }
+            await #expect(throws: CipherError.self) {
+                _ = try await Restorer(runner: runner).restore(job: "lavoro", point: point.id, to: target)
+            }
+            #expect(!FileManager.default.fileExists(atPath: target.path), "\(profile)")
+        }
+    }
+
+    /// No age key: Critico is a problem in the results, the other backups are still searched.
+    @Test func searchWithoutTheAgeKeyStillReadsTheOtherBackups() async throws {
+        let f = JobRunnerTests.Fixture()
+        var critico = f.job(.critico)
+        critico.name = "rubrica"
+        let runner = try f.runner([f.job(.attivo), critico])
+        for job in ["lavoro", "rubrica"] { _ = await runner.run(job: job, trigger: .manual) }
+        let found = await Restorer(runner: runner).find("nota", in: ["lavoro", "rubrica"])
+        #expect(Set(found.versions.map(\.job)) == ["lavoro"])
+        #expect(found.problems.count == 1)
     }
 
     @Test func refusesToRestoreOverExistingFiles() async throws {
@@ -173,7 +242,7 @@ import Testing
             let runner = try f.runner([f.job(profile)])
             let record = try #require(await runner.run(job: "lavoro", trigger: .manual))
             #expect(record.outcome == .success, "\(record.problems)")
-            let restorer = Restorer(runner: runner, credentials: MemoryCredentialStore([.ageIdentity: try #require(testIdentity).identity]))
+            let restorer = try testRestorer(runner)
             let point = try #require(try await restorer.points(job: "lavoro").first)
 
             let tree = FileTree(items: try await restorer.contents(job: "lavoro", point: point.id))
@@ -200,7 +269,7 @@ import Testing
         let f = JobRunnerTests.Fixture()
         let runner = try f.runner([f.job(.archivio)])
         _ = try #require(await runner.run(job: "lavoro", trigger: .manual))
-        let restorer = Restorer(runner: runner, credentials: MemoryCredentialStore())
+        let restorer = Restorer(runner: runner)
         let items = try await restorer.contents(job: "lavoro", point: "archive")
         #expect(items.allSatisfy { $0.bundleId != nil })
         let sizes = try restorer.bundleSizes(job: "lavoro")
@@ -221,7 +290,7 @@ import Testing
         let runner = try f.runner([archive, active, critical])
         _ = try #require(await runner.run(job: "archive", trigger: .manual))
         try FileManager.default.removeItem(at: f.disk)
-        let restorer = Restorer(runner: runner, credentials: MemoryCredentialStore())
+        let restorer = Restorer(runner: runner)
 
         let point = try #require(try await restorer.points(job: "archive").first)
         #expect(try await restorer.contents(job: "archive", point: point.id).contains { $0.path.hasSuffix("/nota.txt") })
@@ -238,7 +307,7 @@ import Testing
         let f = JobRunnerTests.Fixture()
         let runner = try f.runner([f.job(.attivo)])
         _ = try #require(await runner.run(job: "lavoro", trigger: .manual))
-        let restorer = Restorer(runner: runner, credentials: MemoryCredentialStore())
+        let restorer = Restorer(runner: runner)
         let point = try #require(try await restorer.points(job: "lavoro").first)
         let huge = [BackupItem(path: f.source.path + "/Documenti/nota.txt", size: 1 << 60)]
         await #expect(throws: StorageError.self) {

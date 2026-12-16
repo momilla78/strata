@@ -8,12 +8,14 @@ import Foundation
 let usage = """
 usage: backuptool <command>
 
-  keys setup                 create the age key and the restic password in the Keychain
-  keys import                put back existing credentials on a new Mac (from the recovery copies)
-  keys recovery              show the two credentials to copy to paper and a password manager
+  keys setup                 create the age key (shown once, never stored) and the restic password
+  keys import                put back the restic password on a new Mac (from the recovery copy)
+  keys recovery              show the restic password to copy to paper and a password manager
   keys slack                 save the Slack webhook (read from stdin, not the command line)
-  config init                create an example config.json
+  config init                create an example config.json (asks for the age key)
   config validate            check config.json
+  config approve             show what changed in config.json and approve it (administrator password)
+  programs [install]         the restic, age and AWS programs in use; install those of this app
   status                     status of every job
   run <job>                  run a job now
   run-due                    run the jobs that are due (used by the launchd agent)
@@ -32,18 +34,28 @@ usage: backuptool <command>
   kit sync                   upload the recovery kit (instructions, restic, age) if it changed
   storage                    what is on AWS now, by backup, with the monthly cost estimate (saved for the app)
   agent install|uninstall|print
+
+Restoring Critico and Archivio backups, searching Critico ones and rebuilding a catalog ask
+for the age key: it is not stored on this Mac.
 """
 
 let paths = AppPaths.standard
 let keychain = Keychain()
 
 /// Reads a line from the terminal without echoing it.
-func readSecret(_ prompt: String) -> String {
+@Sendable func readSecret(_ prompt: String) throws -> String {
     var buffer = [CChar](repeating: 0, count: 256)
-    guard let line = readpassphrase(prompt, &buffer, buffer.count, RPP_REQUIRE_TTY) else { fail("no terminal") }
+    guard let line = readpassphrase(prompt, &buffer, buffer.count, RPP_REQUIRE_TTY) else {
+        throw CipherError(message: "no terminal to type it in")
+    }
     let value = String(cString: line).trimmingCharacters(in: .whitespacesAndNewlines)
     buffer.withUnsafeMutableBufferPointer { _ = memset_s($0.baseAddress, $0.count, 0, $0.count) }
     return value
+}
+
+/// Asks for the age key when a command is about to decrypt something; `Restorer` checks it.
+func restorer(_ runner: JobRunner) -> Restorer {
+    Restorer(runner: runner, askAgeKey: { try readSecret("age key (AGE-SECRET-KEY-1…, not shown, not saved): ") })
 }
 
 func fail(_ message: String) -> Never {
@@ -53,10 +65,22 @@ func fail(_ message: String) -> Never {
 
 func loadConfig() -> Configuration {
     do {
-        return try Configuration.load(from: paths.config)
+        return try Configuration.approved(paths)
     } catch {
         fail("\(error)")
     }
+}
+
+/// Shows what would change, then sudo asks for the password in this terminal.
+func approve(_ request: ApprovalRequest) throws {
+    if request.isEmpty { return }
+    if request.config != nil { print("Changes to the approved configuration (- before, + after):\n\(request.changes)\n") }
+    if !request.programs.isEmpty {
+        print("Programs to install: \(request.programs.map(\.rawValue).joined(separator: ", "))\n")
+    }
+    fflush(stdout)
+    try paths.install(request, as: .terminal)
+    print("Approved.")
 }
 
 func date(_ date: Date?) -> String {
@@ -93,45 +117,57 @@ guard let command = args.first else {
 args.removeFirst()
 
 switch (command, args.first) {
+case ("programs", let action):
+    do {
+        guard action == nil || action == "install" else { fail("usage: backuptool programs [install]") }
+        if action == "install" { try approve(paths.programsRequest()) }
+        for tool in HelperTool.allCases {
+            let file = try tool.url()
+            let result = try ProcessRunner.check(file, [tool == .restic || tool == .signingHelper ? "version" : "--version"])
+            print("\(tool.rawValue): \(result.stdoutText.split(separator: "\n").first ?? "?")  \(file.path)")
+        }
+    } catch {
+        fail("\(error)")
+    }
+
 case ("keys", "setup"):
-    // Never overwrite: a new key would make every existing backup unreadable.
-    if keychain.exists(.ageIdentity) || keychain.exists(.resticPassword) {
-        fail("the credentials already exist in the Keychain. Not overwriting them: existing backups would become unreadable.")
+    // Never overwrite: a new password would make every existing Attivo backup unreadable.
+    if keychain.exists(.resticPassword) {
+        fail("the restic password already exists in the Keychain. Not overwriting it: existing backups would become unreadable.")
     }
     do {
+        let terminal = try SecretTerminal()
         let (identity, recipient) = try AgeCipher.generateIdentity()
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else { fail("random generator unavailable") }
-        try keychain.write(.ageIdentity, value: identity)
         try keychain.write(.resticPassword, value: Data(bytes).base64EncodedString())
-        print("""
-        Credentials created in the Keychain (service "BackupTool").
+        terminal.show("""
+        age key (Critico and Archivio profiles), shown ONLY NOW and saved nowhere on this Mac:
+          \(identity)
 
-        age public key (goes into config.json as ageRecipient):
+        ⚠️  Copy it to paper and to a password manager before you close this window. Without
+            it those backups cannot be recovered. `backuptool config init` asks for it next.
+
+        Its public key (config init writes it as ageRecipient):
           \(recipient)
 
-        ⚠️  Now run `backuptool keys recovery` and copy both credentials to paper and to
-            a password manager. Without them the backups cannot be recovered.
+        The restic password is in the Keychain: copy that too, with `backuptool keys recovery`.
         """)
     } catch {
         fail("\(error)")
     }
 
 case ("keys", "import"):
-    // A new Mac: put back the credentials from the recovery copies, so the existing
+    // A new Mac: put back the restic password from the recovery copy, so the existing
     // backups stay readable. Never overwrites, like `keys setup`.
-    if keychain.exists(.ageIdentity) || keychain.exists(.resticPassword) {
-        fail("the credentials already exist in the Keychain. Not overwriting them.")
+    if keychain.exists(.resticPassword) {
+        fail("the restic password already exists in the Keychain. Not overwriting it.")
     }
-    let identity = readSecret("age key (AGE-SECRET-KEY-1…): ")
-    guard identity.hasPrefix("AGE-SECRET-KEY-1") else { fail("that is not an age key") }
-    let password = readSecret("restic repository password: ")
-    guard !password.isEmpty else { fail("empty password") }
     do {
-        let recipient = try AgeCipher.recipient(forIdentity: identity)
-        try keychain.write(.ageIdentity, value: identity)
+        let password = try readSecret("restic repository password: ")
+        guard !password.isEmpty else { fail("empty password") }
         try keychain.write(.resticPassword, value: password)
-        print("Credentials saved in the Keychain. age public key (ageRecipient in config.json):\n  \(recipient)")
+        print("restic password saved in the Keychain. The age key is not stored: each restore asks for it.")
     } catch {
         fail("\(error)")
     }
@@ -139,7 +175,7 @@ case ("keys", "import"):
 case ("catalog", "rebuild"):
     guard args.count >= 2 else { fail("usage: backuptool catalog rebuild <job>") }
     do {
-        let count = try await Restorer(runner: JobRunner(config: loadConfig())).rebuildCatalog(job: args[1])
+        let count = try await restorer(JobRunner(config: loadConfig())).rebuildCatalog(job: args[1])
         print("Catalog rebuilt from \(count) manifests.")
     } catch {
         fail("\(error)")
@@ -147,16 +183,15 @@ case ("catalog", "rebuild"):
 
 case ("keys", "recovery"):
     do {
-        let identity = try keychain.read(.ageIdentity)
+        let terminal = try SecretTerminal()
         let password = try keychain.read(.resticPassword)
-        print("""
-        RECOVERY COPIES — keep them off the Mac (paper + a password manager), never in a file.
-
-        age key (Critico and Archivio profiles):
-          \(identity)
+        terminal.show("""
+        RECOVERY COPY — keep it off the Mac (paper + a password manager), never in a file.
 
         restic repository password (Attivo profile):
           \(password)
+
+        The age key is not here: this Mac does not keep it. Your copies are the only ones.
         """)
     } catch {
         fail("\(error)")
@@ -175,16 +210,16 @@ case ("keys", "slack"):
 
 case ("config", "init"):
     if FileManager.default.fileExists(atPath: paths.config.path) { fail("\(paths.config.path) already exists") }
-    guard let identity = try? keychain.read(.ageIdentity),
-          let recipient = try? AgeCipher.recipient(forIdentity: identity) else {
-        fail("run `backuptool keys setup` first")
-    }
     let account = RolesAnywhere.fromEnvironment()
-    let config = Configuration.example(ageRecipient: recipient, rolesAnywhere: account ?? .placeholder)
     do {
+        // The private key, not the public one: it proves that you have the copy that will
+        // open these backups, before the first of them is made.
+        let identity = try readSecret("age key, from your recovery copy (AGE-SECRET-KEY-1…, not shown, not saved): ")
+        let recipient = try AgeCipher.recipient(checking: identity)
+        let config = Configuration.example(ageRecipient: recipient, rolesAnywhere: account ?? .placeholder)
         try paths.ensureExists()
         try config.save(to: paths.config)
-        print("Created \(paths.config.path). Review sources and destinations, then run `backuptool config validate`.")
+        print("Created \(paths.config.path). Review sources and destinations, then run `backuptool config approve`.")
         if account == nil {
             print("The AWS account and the Roles Anywhere ARNs are placeholders: run `source infra/.env.local` "
                   + "before `config init`, or replace them with the values of `terraform output roles_anywhere`.")
@@ -194,8 +229,21 @@ case ("config", "init"):
     }
 
 case ("config", "validate"):
-    let config = loadConfig()
-    print("config.json is valid: \(config.jobs.count) jobs, \(config.destinations.count) destinations.")
+    do {
+        let config = try Configuration.load(from: paths.config)
+        print("config.json is valid: \(config.jobs.count) jobs, \(config.destinations.count) destinations.")
+    } catch {
+        fail("\(error)")
+    }
+
+case ("config", "approve"):
+    do {
+        let request = try paths.approvalRequest()
+        if request.isEmpty { print("config.json is the approved one, and the programs are those of this app.") }
+        try approve(request)
+    } catch {
+        fail("\(error)")
+    }
 
 case ("status", _):
     let config = loadConfig()
@@ -229,12 +277,18 @@ case ("run", let name?):
     exit(record.outcome == .failure ? 1 : 0)
 
 case ("run-due", _):
-    let runner = JobRunner(config: loadConfig())
-    for record in await runner.runDue() { printRecord(record) }
+    let config: Configuration
+    do {
+        config = try Configuration.approved(paths)
+    } catch {
+        await BlockedNotice.send(paths: paths)
+        fail("\(error)")
+    }
+    for record in await JobRunner(config: config).runDue() { printRecord(record) }
 
 case ("search", let text?):
     let runner = JobRunner(config: loadConfig())
-    let found = await Restorer(runner: runner).find(text, in: runner.config.jobs.map(\.name))
+    let found = await restorer(runner).find(text, in: runner.config.jobs.map(\.name))
     for problem in found.problems { print("⚠️  \(problem)") }
     for version in found.versions {
         let size = ByteCountFormatter.string(fromByteCount: version.size, countStyle: .file)
@@ -261,7 +315,7 @@ case ("guard", "ack"):
 
 case ("points", let name?):
     do {
-        let points = try await Restorer(runner: JobRunner(config: loadConfig())).points(job: name)
+        let points = try await restorer(JobRunner(config: loadConfig())).points(job: name)
         if points.isEmpty { print("No restore points.") }
         for point in points { print("\(point.id)  \(date(point.date))  \(point.detail)") }
     } catch {
@@ -274,7 +328,7 @@ case ("restore", _):
     guard rest.count == 3 else { fail("usage: backuptool restore <job> <point> <folder> [--path P]...") }
     let destination = URL(fileURLWithPath: expandTilde(rest[2])).standardizedFileURL
     do {
-        switch try await Restorer(runner: JobRunner(config: loadConfig()))
+        switch try await restorer(JobRunner(config: loadConfig()))
             .restore(job: rest[0], point: rest[1], to: destination, paths: include) {
         case .restored(let message), .waiting(let message): print(message)
         }
@@ -330,7 +384,7 @@ case ("storage", nil):
 case ("verify", let name?):
     let runner = JobRunner(config: loadConfig())
     do {
-        print(try await Restorer(runner: runner).verify(job: name))
+        print(try await restorer(runner).verify(job: name))
         try? runner.stateStore.update {
             $0[job: name].lastVerify = Date()
             $0[job: name].verifyProblem = nil
@@ -342,7 +396,8 @@ case ("verify", let name?):
 case ("large", "allow"):
     guard args.count >= 3 else { fail("usage: backuptool large allow <job> <path>") }
     do {
-        try JobRunner.allowLargeFile(args[2], job: args[1], configURL: paths.config)
+        let config = try JobRunner.allowingLargeFile(args[2], job: args[1], in: loadConfig())
+        try paths.put(config, approve: approve)
         print("Added to the exceptions of \(args[1]): backed up from the next run.")
     } catch {
         fail("\(error)")

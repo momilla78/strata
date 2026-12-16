@@ -94,6 +94,8 @@ public final class JobRunner: @unchecked Sendable {
     public func runDue(now: Date = Date()) async -> [RunRecord] {
         var records: [RunRecord] = recoverInterruptedRuns()
         let state = stateStore.load()
+        // Approved again: the same problem, if it comes back, is news.
+        if state.blocked != nil { try? stateStore.update { $0.blocked = nil } }
         for job in config.jobs where Scheduler.isDue(job, state: state[job: job.name], now: now) {
             if let record = await run(job: job.name, trigger: .scheduled) { records.append(record) }
         }
@@ -120,7 +122,7 @@ public final class JobRunner: @unchecked Sendable {
     /// never delays one, and holds the run lock like a backup.
     func monthlyMaintenance(now: Date = Date()) async -> [RunRecord] {
         guard let lock = RunLock.acquire(paths.lock) else { return [] }
-        defer { _ = lock }
+        defer { withExtendedLifetime(lock) {} }
         var records: [RunRecord] = []
         let budget = Int64(config.effectiveVerifyMonthlyGiB) * 1_073_741_824
         let month = Self.monthKey(now)
@@ -132,14 +134,14 @@ public final class JobRunner: @unchecked Sendable {
             return budget > 0 && s.lastSuccess != nil
                 && now.timeIntervalSince(s.lastVerify ?? .distantPast) >= Self.maintenanceInterval
         }
-        let restorer = Restorer(runner: self, credentials: credentials)
+        let restorer = Restorer(runner: self)
         for (index, job) in due.enumerated() {
             guard let destination = config.destination(named: job.destination),
                   DestinationResolver.isAvailable(destination) else { continue }
             // An Archivio job still uploading is checked on a later run, not under its feet.
             let archiveLock = job.profile == .archivio ? RunLock.acquire(paths.archiveLock) : nil
             if job.profile == .archivio && archiveLock == nil { continue }
-            defer { _ = archiveLock }
+            defer { withExtendedLifetime(archiveLock) {} }
             let metered = destination.kind == .s3
             var cap: Int64?
             if metered {
@@ -187,16 +189,16 @@ public final class JobRunner: @unchecked Sendable {
     /// (`historyDestination`), independent of restic and of the Critico archives. December's
     /// copy goes to `history/yearly`, kept for ever; the others to `history/monthly`, which
     /// the bucket's lifecycle rule deletes after a year: the Mac cannot delete there.
-    func monthlyHistory(now: Date = Date(), calendar: Calendar = .current) async -> [RunRecord] {
+    func monthlyHistory(now: Date = Date()) async -> [RunRecord] {
         guard let name = config.historyDestination, let destination = config.destination(named: name),
               DestinationResolver.isAvailable(destination) else { return [] }
         let state = stateStore.load()
         let due = config.jobs.filter { Self.historyDue($0, state: state[job: $0.name], now: now) }
         guard !due.isEmpty, let lock = RunLock.acquire(paths.lock) else { return [] }
-        defer { _ = lock }
+        defer { withExtendedLifetime(lock) {} }
         let awake = SleepGuard(reason: "BackupTool is making the monthly history copy")
-        defer { _ = awake }
-        let area = calendar.component(.month, from: now) == 12 ? "history/yearly" : "history/monthly"
+        defer { withExtendedLifetime(awake) {} }
+        let area = Self.historyArea(now)
         var records: [RunRecord] = []
         for job in due {
             var record = RunRecord(job: job, startedAt: now)
@@ -282,6 +284,12 @@ public final class JobRunner: @unchecked Sendable {
         return share >= 1_048_576 ? share : nil
     }
 
+    /// From the same UTC month as `historyDue`: with the local month, the first hour of
+    /// December in Italy would still be November for one and December for the other.
+    static func historyArea(_ date: Date) -> String {
+        monthKey(date).hasSuffix("-12") ? "history/yearly" : "history/monthly"
+    }
+
     static func monthKey(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -328,9 +336,9 @@ public final class JobRunner: @unchecked Sendable {
             FileHandle.standardError.write(Data("[waiting] \(name) · another backup holds the lock, next try in 15 minutes\n".utf8))
             return skip("another backup is in progress")
         }
-        defer { _ = lock }
+        defer { withExtendedLifetime(lock) {} }
         let awake = SleepGuard(reason: "BackupTool is backing up \(name)")
-        defer { _ = awake }
+        defer { withExtendedLifetime(awake) {} }
         if trigger == .scheduled && job.pauseOnBattery && isOnBattery() { return skip("Mac on battery") }
         guard DestinationResolver.isAvailable(destination) else {
             return skip("destination \(destination.name) not connected")
@@ -384,8 +392,7 @@ public final class JobRunner: @unchecked Sendable {
         var records: [RunRecord] = []
         for url in [paths.lock, paths.archiveLock] {
             guard let lock = RunLock.acquire(url) else { continue }
-            records += recordInterruptedRuns(holding: url)
-            _ = lock
+            withExtendedLifetime(lock) { records += recordInterruptedRuns(holding: url) }
         }
         return records
     }
@@ -611,17 +618,18 @@ public final class JobRunner: @unchecked Sendable {
         }
     }
 
-    /// You decide a big file must be backed up anyway: it joins the job's exceptions
-    /// in config.json, and the next run includes it.
-    public static func allowLargeFile(_ path: String, job name: String, configURL: URL) throws {
-        var config = try Configuration.load(from: configURL)
-        guard let index = config.jobs.firstIndex(where: { $0.name == name }) else {
+    /// You decide a big file must be backed up anyway: it joins the job's exceptions, and the
+    /// next run includes it.
+    public static func allowingLargeFile(_ path: String, job name: String, in current: Configuration) throws -> Configuration {
+        guard let index = current.jobs.firstIndex(where: { $0.name == name }) else {
             throw ConfigurationError(["unknown job \"\(name)\""])
         }
+        var config = current
         let standardized = URL(fileURLWithPath: expandTilde(path)).standardizedFileURL.path
-        guard !config.jobs[index].largeFileExceptions.contains(standardized) else { return }
-        config.jobs[index].largeFileExceptions.append(standardized)
-        try config.save(to: configURL)
+        if !config.jobs[index].largeFileExceptions.contains(standardized) {
+            config.jobs[index].largeFileExceptions.append(standardized)
+        }
+        return config
     }
 
     /// The mass-change guard. Compares this run's files with the previous run's and records

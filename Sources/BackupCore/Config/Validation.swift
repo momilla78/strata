@@ -46,8 +46,8 @@ extension Configuration {
                 if !isValidRegion(destination.region ?? "") {
                     problems.append("\(label): region is missing or malformed (e.g. eu-central-1)")
                 }
-                if let command = destination.credentialProcess, command.isEmpty || command[0].isEmpty {
-                    problems.append("\(label): credentialProcess must name a command")
+                if let command = destination.credentialProcess, !CredentialProcessProvider.isAllowed(command) {
+                    problems.append("\(label): credentialProcess must be aws_signing_helper credential-process …")
                 }
                 if destination.path != nil { problems.append("\(label): path is for disk destinations") }
             case .disk:
@@ -215,5 +215,6 @@ func isValidAgeRecipient(_ recipient: String) -> Bool {
 }
 
 public func expandTilde(_ path: String) -> String {
-    (path as NSString).expandingTildeInPath
+    let full = path == "~" || path.hasPrefix("~/") ? UserAccount.home + path.dropFirst() : path
+    return (full as NSString).expandingTildeInPath
 }

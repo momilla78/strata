@@ -72,18 +72,12 @@ variable "session_seconds" {
 }
 
 variable "watchdog_targets" {
-  description = "Backups the watchdog watches: label → bucket (restic or critico) and key prefix. Must match the jobs in config.json."
+  description = "Backups the watchdog watches: label → bucket (restic or critico) and key prefix. Must match the jobs in config.json (from infra/.env.local)."
   type = map(object({
     bucket = string
     prefix = string
   }))
-  default = {
-    claude    = { bucket = "restic", prefix = "restic/claude/snapshots/" }
-    contatti  = { bucket = "critico", prefix = "critico/contatti/" }
-    documenti = { bucket = "restic", prefix = "restic/documenti/snapshots/" }
-    posta     = { bucket = "restic", prefix = "restic/posta/snapshots/" }
-    progetti  = { bucket = "restic", prefix = "restic/progetti/snapshots/" }
-  }
+  default = {}
 
   validation {
     condition     = alltrue([for t in values(var.watchdog_targets) : contains(["restic", "critico"], t.bucket)])
@@ -97,6 +91,12 @@ variable "watchdog_stale_days" {
   default     = 3
 }
 
+variable "watchdog_delete_alert" {
+  description = "More objects than this deleted in a day, in one bucket, raise a Slack alert. 0 only measures: the daily count is in the function's log."
+  type        = number
+  default     = 0
+}
+
 variable "watchdog_heartbeat_weekday" {
   description = "Day of the weekly 'watchdog is running' message, 1 = Monday … 7 = Sunday. Default Thursday, halfway from the Mac's Monday summary."
   type        = number
@@ -107,4 +107,22 @@ variable "watchdog_webhook_parameter" {
   description = "Name of the SSM SecureString holding the watchdog's Slack webhook (created by hand, never in Terraform)"
   type        = string
   default     = "/backup-tool/watchdog-slack-webhook"
+}
+
+variable "vault_account_id" {
+  description = "Account with the second copy (from infra/.env.local, shared with infra/vault). Empty: no vault"
+  type        = string
+  default     = ""
+}
+
+variable "vault_archive_jobs" {
+  description = "Archivio jobs copied into the vault (from infra/.env.local, shared with infra/vault)"
+  type        = list(string)
+  default     = []
+}
+
+variable "watchdog_checks_vault" {
+  description = "The watchdog also warns when a backup is missing from the vault. Turn it on only after infra/vault is applied and the first copy is finished and verified"
+  type        = bool
+  default     = false
 }

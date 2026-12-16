@@ -312,8 +312,13 @@ struct RestoreView: View {
                     ProgressView(isArchive ? "Reading the archive catalog…" : "Reading the list of files…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    ContentUnavailableView("Nothing to show", systemImage: "clock.arrow.circlepath",
-                                           description: Text(message ?? "Choose a version."))
+                    ContentUnavailableView {
+                        Label("Nothing to show", systemImage: "clock.arrow.circlepath")
+                    } description: {
+                        Text(message ?? "Choose a version.")
+                    } actions: {
+                        if pointId != nil { Button("Try again") { Task { await loadTree() } } }
+                    }
                 }
             }
             .frame(minHeight: 260)
@@ -333,6 +338,7 @@ struct RestoreView: View {
         .padding(20)
         .task { await loadPoints() }
         .task(id: pointId) { await loadTree() }
+        .onDisappear { model.forgetAgeKey() }
         .confirmationDialog("This folder is synced with \(syncedChoice?.service ?? "")",
                             isPresented: Binding(get: { syncedChoice != nil }, set: { if !$0 { syncedChoice = nil } }),
                             presenting: syncedChoice) { choice in

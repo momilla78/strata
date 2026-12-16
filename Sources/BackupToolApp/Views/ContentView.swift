@@ -42,7 +42,9 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 200, ideal: 220)
         } detail: {
             Group {
-                if let error = model.configError {
+                if let request = model.pendingApproval {
+                    ApprovalView(request: request)
+                } else if let error = model.configError {
                     SetupView(error: error)
                 } else {
                     switch selection {
@@ -175,8 +177,8 @@ struct SetupView: View {
                     .font(.title2.bold())
                 Text(error).font(.callout.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 Text("In Terminal, in this order:").font(.headline)
-                ForEach(["backuptool keys setup", "backuptool keys recovery", "backuptool config init",
-                         "backuptool config validate"], id: \.self) { command in
+                ForEach(["backuptool programs install", "backuptool keys setup", "backuptool keys recovery",
+                         "backuptool config init", "backuptool config approve"], id: \.self) { command in
                     Text(command).font(.body.monospaced()).textSelection(.enabled)
                         .padding(8).frame(maxWidth: .infinity, alignment: .leading)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))

@@ -35,6 +35,23 @@ import Testing
         }
     }
 
+    @Test func symbolicLinksAreReadableBySystemTar() throws {
+        let tmp = TempDir()
+        let tarFile = tmp.url.appendingPathComponent("out.tar")
+        FileManager.default.createFile(atPath: tarFile.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: tarFile)
+        let writer = TarWriter(output: handle)
+        let targets = ["short": "../a.txt", "long": String(repeating: "folder/", count: 30) + "à.txt"]
+        for (name, target) in targets { try writer.appendSymlink(name: "links/" + name, target: target, modified: Date()) }
+        try writer.finish()
+        try handle.close()
+        let out = tmp.sub("extract")
+        try ProcessRunner.check(URL(fileURLWithPath: "/usr/bin/tar"), ["-x", "-f", tarFile.path, "-C", out.path])
+        for (name, target) in targets {
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: out.path + "/links/" + name) == target)
+        }
+    }
+
     @Test func paxRecordLengthCountsItself() {
         let record = String(decoding: TarWriter.paxRecord("path", "x"), as: UTF8.self)
         #expect(record == "9 path=x\n")
@@ -435,5 +452,47 @@ final class Tried: @unchecked Sendable {
                                            throttle: Throttle(kibPerSecond: nil), partSize: 64 << 20,
                                            save: { _ in }, progress: { _, _ in })
         #expect(Self.footprint() - before < limit)
+    }
+}
+
+@Suite(.enabled(if: Tools.hasAge)) struct AgeCipherPipeTests {
+    private func script(_ tmp: TempDir, _ name: String, _ body: String) throws -> URL {
+        let file = tmp.write(name, "#!/bin/sh\n" + body + "\n")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+        return file
+    }
+
+    /// More than a pipe holds (64 KB) on stderr: the extraction must end all the same.
+    @Test(.timeLimit(.minutes(1))) func aTalkativeTarDoesNotBlockTheRestore() throws {
+        let tmp = TempDir()
+        let key = try #require(testIdentity)
+        let tar = try script(tmp, "tar", "head -c 1000000 /dev/zero | tr '\\0' x >&2; cat > /dev/null; exit 0")
+        let cipher = try AgeCipher(recipient: key.recipient, tarBinary: tar)
+        let bundle = tmp.url.appendingPathComponent("b.age")
+        try cipher.encrypt(data: Data("content".utf8), to: bundle)
+        try cipher.extract(bundle: bundle, identity: key.identity, into: tmp.sub("out"))
+    }
+
+    /// tar gives up at once on a bundle bigger than the pipe: an error with its message, not a wait.
+    @Test(.timeLimit(.minutes(1))) func aTarThatStopsEarlyIsAnErrorWithItsMessage() throws {
+        let tmp = TempDir()
+        let key = try #require(testIdentity)
+        let tar = try script(tmp, "tar", "echo 'disk is full' >&2; exit 1")
+        let cipher = try AgeCipher(recipient: key.recipient, tarBinary: tar)
+        let bundle = tmp.url.appendingPathComponent("b.age")
+        try cipher.encrypt(data: Data(count: 5_000_000), to: bundle)
+        let error = #expect(throws: CipherError.self) {
+            try cipher.extract(bundle: bundle, identity: key.identity, into: tmp.sub("out"))
+        }
+        #expect(error?.message.contains("disk is full") == true)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aTalkativeAgeDoesNotBlockTheBackup() throws {
+        let tmp = TempDir()
+        let age = try script(tmp, "age", "head -c 1000000 /dev/zero | tr '\\0' x >&2; cat > /dev/null; exit 1")
+        let cipher = try AgeCipher(recipient: "age1test", ageBinary: age)
+        #expect(throws: CipherError.self) {
+            try cipher.encrypt(data: Data("content".utf8), to: tmp.url.appendingPathComponent("b.age"))
+        }
     }
 }

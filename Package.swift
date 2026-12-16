@@ -23,7 +23,7 @@ let package = Package(
                           linkerSettings: embeddedInfoPlist("Info-cli.plist")),
         .executableTarget(name: "BackupToolApp", dependencies: ["BackupCore"],
                           linkerSettings: embeddedInfoPlist("Info-app.plist")),
-        .testTarget(name: "BackupCoreTests", dependencies: ["BackupCore"]),
+        .testTarget(name: "BackupCoreTests", dependencies: ["BackupCore", "BackupToolApp", "backuptool"]),
     ],
     swiftLanguageModes: [.v5]
 )
