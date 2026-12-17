@@ -6,6 +6,7 @@ import Foundation
 public enum BlockedNotice {
     public static func send(paths: AppPaths, credentials: CredentialStore = Keychain(),
                             system: SystemNotifier? = AppleScriptNotifier(), slack: MessageSender? = nil) async {
+        let credentials = paths.allowed(credentials), system = paths.allowed(system)
         let file = (try? Data(contentsOf: paths.config)) ?? Data()
         let programs = paths.programsRequest().programs.map(\.rawValue).joined(separator: ",")
         let situation = SHA256.hash(data: file + Data(programs.utf8)).map { String(format: "%02x", $0) }.joined()

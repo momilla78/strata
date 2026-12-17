@@ -1,7 +1,16 @@
+import contextlib
 import datetime
+import io
+import os
+import types
 import unittest
+from unittest import mock
 
-from handler import deleted_since, escape, not_in_vault, plan, post
+import handler
+from handler import check_webhook, deleted_since, escape, not_in_vault, plan, post
+
+# In parts: secret scanners take the whole string for a real webhook.
+WEBHOOK = "https://hooks.slack.com/" + "services/T000/B000/abcDEF123"
 
 
 class PlanTests(unittest.TestCase):
@@ -71,6 +80,61 @@ class PlanTests(unittest.TestCase):
     def test_only_slack_webhooks(self):
         with self.assertRaises(RuntimeError):
             post("https://evil.example.com/services/x", "hi")
+
+    def test_only_a_whole_webhook_url_and_never_shown(self):
+        check_webhook(WEBHOOK)
+        for bad in ("", "\x1b[D\x1b[D" + WEBHOOK, WEBHOOK + "\n", " " + WEBHOOK, WEBHOOK + "\x1b[D", WEBHOOK + "/more",
+                    WEBHOOK.replace("https", "http"), WEBHOOK.rsplit("/", 1)[0], WEBHOOK + "?x=1"):
+            with self.assertRaises(RuntimeError) as caught:
+                check_webhook(bad)
+            self.assertNotIn("hooks.slack.com", str(caught.exception))
+            self.assertNotIn("abcDEF123", str(caught.exception))
+
+
+class HandlerTests(unittest.TestCase):
+    """A whole run, with a fake AWS and a fake Slack."""
+
+    def run_handler(self, stored):
+        calls, sent, output = [], [], io.StringIO()
+
+        class AWS:
+            def __init__(self, service):
+                self.service = service
+
+            def get_parameter(self, Name, WithDecryption):
+                calls.append("ssm")
+                return {"Parameter": {"Value": stored}}
+
+            def get_paginator(self, name):
+                calls.append("s3")
+                return self
+
+            def paginate(self, **_):
+                return [{"Contents": [{"LastModified": datetime.datetime.now(datetime.timezone.utc)}]}]
+
+        quiet_day = datetime.datetime.now(datetime.timezone.utc).isoweekday() % 7 + 1  # tomorrow, whatever the hour
+        environment = {"TARGETS": '{"posta": {"bucket": "b", "prefix": "p"}}', "WEBHOOK_PARAMETER": "/w",
+                       "HEARTBEAT_WEEKDAY": str(quiet_day)}
+        error = None
+        with mock.patch.dict("sys.modules", boto3=types.SimpleNamespace(client=AWS)), \
+                mock.patch.dict(os.environ, environment, clear=True), \
+                mock.patch.object(handler, "post", lambda webhook, text: sent.append(text)), \
+                contextlib.redirect_stdout(output):
+            try:
+                handler.handler({}, None)
+            except RuntimeError as caught:
+                error = str(caught)
+        return calls, sent, output.getvalue(), error
+
+    def test_a_bad_webhook_fails_the_run_even_with_nothing_to_send(self):
+        calls, sent, output, error = self.run_handler("\x1b[D\x1b[D" + WEBHOOK)
+        self.assertEqual((calls, sent, output), (["ssm"], [], ""))  # before the S3 checks
+        self.assertNotIn("abcDEF123", error)
+
+    def test_a_good_webhook_is_read_on_a_quiet_day_and_not_printed(self):
+        calls, sent, output, error = self.run_handler(WEBHOOK)
+        self.assertEqual((calls, sent, error), (["ssm", "s3"], [], None))
+        self.assertNotIn("abcDEF123", output)
 
 
 if __name__ == "__main__":

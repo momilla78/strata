@@ -19,9 +19,10 @@ Stateless on purpose: while something is wrong, its alert comes back every day.
 import datetime
 import json
 import os
+import re
 import urllib.request
 
-SLACK_PREFIX = "https://hooks.slack.com/services/"
+WEBHOOK = re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+")
 
 
 def escape(text):
@@ -95,9 +96,15 @@ def plan(ages, stale_days, weekday, heartbeat_weekday, deleted=None, delete_aler
     return messages
 
 
+def check_webhook(webhook):
+    """Refuses anything but a whole Slack webhook URL. The value is a credential: never shown."""
+    if not WEBHOOK.fullmatch(webhook):
+        raise RuntimeError("the stored webhook is not a Slack incoming webhook URL: store it again "
+                           "(a paste can add characters that are not visible)")
+
+
 def post(webhook, text):
-    if not webhook.startswith(SLACK_PREFIX):
-        raise RuntimeError("the webhook is not a Slack incoming webhook")
+    check_webhook(webhook)
     request = urllib.request.Request(webhook, data=json.dumps({"text": text}).encode(),
                                      headers={"Content-Type": "application/json"})
     try:
@@ -118,6 +125,12 @@ def handler(event, context):
     heartbeat = int(os.environ.get("HEARTBEAT_WEEKDAY", "4"))
     now = datetime.datetime.now(datetime.timezone.utc)
 
+    # At every run, before anything else: read only when there is something to say, a bad
+    # value stayed hidden until the first alert. A failure here raises the email alarm.
+    webhook = boto3.client("ssm").get_parameter(
+        Name=os.environ["WEBHOOK_PARAMETER"], WithDecryption=True)["Parameter"]["Value"]
+    check_webhook(webhook)
+
     s3 = boto3.client("s3")
     ages = {}
     for label, target in targets.items():
@@ -136,11 +149,8 @@ def handler(event, context):
 
     messages = plan(ages, stale_days, now.isoweekday(), heartbeat, deleted,
                     int(os.environ.get("DELETE_ALERT", "0")), vault)
-    if messages:
-        webhook = boto3.client("ssm").get_parameter(
-            Name=os.environ["WEBHOOK_PARAMETER"], WithDecryption=True)["Parameter"]["Value"]
-        for text in messages:
-            post(webhook, text)
+    for text in messages:
+        post(webhook, text)
     print(json.dumps({"checked": len(ages), "sent": len(messages), "deleted": deleted,
                       "not in vault": {label: count for label, (count, _) in vault.items()}}))
     return {"sent": len(messages)}

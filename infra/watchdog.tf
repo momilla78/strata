@@ -5,8 +5,13 @@
 # vault account, and an alarm emails when it fails.
 #
 # The Slack webhook is not in Terraform (it would end up in the state): you create it
-# for a dedicated channel and stores it by hand as an SSM SecureString named
+# for a dedicated channel and store it by hand as an SSM SecureString named
 # var.watchdog_webhook_parameter. Standard parameters are free.
+# Then check that a message really arrives: the function checks the shape of the URL at every
+# run, but writes only once a week or when something is wrong. This sends one with the value
+# as it is stored, without showing it. It must print "ok", and the message must be in the channel:
+#
+#   printf 'url = "%s"\n' "$(aws ssm get-parameter --profile backup-tool --region eu-central-1 --name /backup-tool/watchdog-slack-webhook --with-decryption --query Parameter.Value --output text)" | curl -sS -K - --json '{"text":"Backup watchdog: test message"}'
 
 locals {
   watchdog_name = "backup-tool-watchdog"

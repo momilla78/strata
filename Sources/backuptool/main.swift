@@ -198,6 +198,7 @@ case ("keys", "recovery"):
     }
 
 case ("keys", "slack"):
+    guard paths.isInstalled else { fail("BACKUPTOOL_HOME is set: the real webhook is not touched") }
     print("Paste the Slack webhook URL and press Return:")
     guard let line = readLine(strippingNewline: true)?.trimmingCharacters(in: .whitespaces) else { fail("no input") }
     do {

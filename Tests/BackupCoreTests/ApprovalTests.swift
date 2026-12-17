@@ -70,6 +70,10 @@ import Testing
         var result = try start()
         #expect(result.status == 1 && result.error.contains("not the approved one"), "\(result.error)")
         #expect(f.nothingRan)
+        // Slack and macOS count as on here, and this is the real command line: it must alert nobody.
+        let notice = StateStore(url: f.paths.state).load().blocked
+        #expect((notice != nil) == (command == ["run-due"]))
+        #expect(notice?.slack != true && notice?.macOS != true)
         // Approved, then changed by someone else.
         try f.approve()
         try f.tamper()
@@ -243,6 +247,20 @@ import Testing
         try config.save(to: f.paths.config)
         await notify()
         #expect(system.posts.count == 2 && slack.messages.count == 2)
+    }
+
+    /// Nothing is sent or read here: only which channels each data folder gets.
+    @Test func onlyTheInstalledAppUsesTheRealSlackAndMacOSNotifications() throws {
+        let f = try Fixture()
+        #expect(f.paths.allowed(Keychain()) is MemoryCredentialStore)
+        #expect(f.paths.allowed(AppleScriptNotifier()) == nil)
+        #expect(f.paths.allowed(RecordingSystem()) is RecordingSystem)
+        let installed = AppPaths.standard
+        #expect(installed.isInstalled == (ProcessInfo.processInfo.environment["BACKUPTOOL_HOME"] == nil))
+        if installed.isInstalled {
+            #expect(installed.allowed(Keychain()) is Keychain)
+            #expect(installed.allowed(AppleScriptNotifier()) is AppleScriptNotifier)
+        }
     }
 
     /// The same configuration as another program writes it: other spaces, no defaults.

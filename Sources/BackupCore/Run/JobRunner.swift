@@ -82,8 +82,8 @@ public final class JobRunner: @unchecked Sendable {
         self.paths = paths
         self.stateStore = StateStore(url: paths.state)
         self.history = RunHistory(url: paths.history)
-        self.credentials = credentials
-        self.system = system
+        self.credentials = paths.allowed(credentials)
+        self.system = paths.allowed(system)
         self.slackOverride = slack
         self.isOnBattery = isOnBattery
     }

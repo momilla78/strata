@@ -214,6 +214,9 @@ backuptool config approve                    # after editing it: shows it, then 
 backuptool agent install                     # the nightly schedule
 ```
 
+Open the app **from Finder**, not from the session of an AI agent: an app opened there inherits the
+`CLAUDECODE` variable and refuses the approval. This is intended: an agent must not be able to start it.
+
 Then grant **Full Disk Access** to `BackupTool.app` and `Contents/MacOS/backuptool` in
 System Settings (needed for Mail, Google Drive and other protected folders). The nightly agent has
 its own permissions for Contacts and Calendars: if a job saves them, run it once with
@@ -232,6 +235,9 @@ Keep the recovery copies off the Mac.
   exclusions, schedule, retention, bandwidth, guards, large-file limits, watched folders).
   Every change is validated, shown, and approved with the administrator password. `BACKUPTOOL_HOME` moves the
   whole data folder for a demo, in debug builds only: the installed app ignores it.
+- Slack is optional: `backuptool keys slack` saves the webhook; then `backuptool run <job>` on a small
+  job, and check that its message arrives. The watchdog has its own webhook, with its own check: see
+  the top of `infra/watchdog.tf`.
 - Keychain (service `BackupTool`): the restic password and the Slack webhook. The age private
   key is not stored.
 

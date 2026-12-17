@@ -7,14 +7,26 @@ public struct AppPaths: Sendable {
     /// Where the approved configuration is. Nil only in tests and in the demo of a debug
     /// build: then config.json is used as it is.
     let protected: ProtectedFolder?
+    /// The real data folder of this user, not a test or a demo. Only then the real Slack
+    /// webhook and the macOS notifications are used: a test once sent real alerts.
+    public let isInstalled: Bool
 
     public init(root: URL) {
         self.init(root: root, protected: nil)
     }
 
-    init(root: URL, protected: ProtectedFolder?) {
+    init(root: URL, protected: ProtectedFolder?, isInstalled: Bool = false) {
         self.root = root
         self.protected = protected
+        self.isInstalled = isInstalled
+    }
+
+    func allowed(_ credentials: CredentialStore) -> CredentialStore {
+        isInstalled || !(credentials is Keychain) ? credentials : MemoryCredentialStore()
+    }
+
+    func allowed(_ system: SystemNotifier?) -> SystemNotifier? {
+        isInstalled || !(system is AppleScriptNotifier) ? system : nil
     }
 
     /// In debug builds `BACKUPTOOL_HOME` moves everything elsewhere: a demo, or a second
@@ -36,7 +48,8 @@ public struct AppPaths: Sendable {
         let protected = ProtectedFolder.system
         #endif
         return AppPaths(root: URL(fileURLWithPath: UserAccount.home, isDirectory: true)
-            .appendingPathComponent("Library/Application Support/BackupTool", isDirectory: true), protected: protected)
+            .appendingPathComponent("Library/Application Support/BackupTool", isDirectory: true),
+            protected: protected, isInstalled: true)
     }()
 
     public var config: URL { root.appendingPathComponent("config.json") }
