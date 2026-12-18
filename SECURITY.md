@@ -30,7 +30,16 @@ reports are read.
 - The app has the hardened runtime and takes neither its data folder nor its programs from the
   environment. It does not protect from code that is already root, or from approving a change that
   is not yours
-- The Mac's role cannot delete in the Archive bucket, which has Object Lock
+- The Mac's role cannot delete in the Archive bucket, which has Object Lock, but it can overwrite:
+  the old version stays below. The recovery kit there holds the official downloads of restic and
+  age, and the emergency restore checks their SHA-256 against a copy kept outside AWS before
+  running them
+- macOS gives Full Disk Access to the program that launchd starts, and any process running as you
+  can ask launchd to start it. Started that way, the command line accepts only the backups
+  (`run-due`, `run <job>`), which copy what the approved configuration says: not listing,
+  searching or restoring files
+- The release app is built only from a commit with no uncommitted changes on which the whole test
+  suite passed
 - Notifications never contain file names, paths, mail subjects or contacts
 
 ## Known risk: the Active backups

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import BackupCore
@@ -176,20 +177,44 @@ import Testing
         config.recoveryKit = "disco"
         let runner = JobRunner(config: config, paths: f.paths, credentials: MemoryCredentialStore(), system: nil,
                                isOnBattery: { false })
-        let instructions = f.tmp.write("RECOVERY.md", "# Restore")
+        // The Resources folder of the app: instructions, helpers.lock and the official downloads.
+        let resticDownload = "restic-archive", ageDownload = "age-archive"
+        func sha(_ text: String) -> String { SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined() }
+        f.tmp.write("Resources/RECOVERY.md", "# Restore")
+        f.tmp.write("Resources/kit/restic_0.1_darwin_arm64.bz2", resticDownload)
+        f.tmp.write("Resources/kit/age-v1-darwin-arm64.tar.gz", ageDownload)
+        f.tmp.write("Resources/helpers.lock", """
+            # comment
+            restic 0.1 https://example.com/v0.1/restic_0.1_darwin_arm64.bz2 \(sha(resticDownload))
+            age 1 https://example.com/v1/age-v1-darwin-arm64.tar.gz \(sha(ageDownload))
+            aws_signing_helper 1 https://example.com/aws_signing_helper \(sha("not in the kit"))
+
+            """)
+        let resources = f.tmp.url.appendingPathComponent("Resources")
         let store = LocalDirectoryStore(root: f.disk)
-        let files = RecoveryKit.localFiles(instructions: instructions).files
-        #expect(files.map(\.name) == ["RECOVERY.md", "restic", "age", "age-keygen"])
+        let local = RecoveryKit.localFiles(resources: resources)
+        #expect(local.problems.isEmpty)
+        let files = local.files
+        #expect(files.map(\.name) == ["RECOVERY.md", "helpers.lock", "restic_0.1_darwin_arm64.bz2",
+                                      "age-v1-darwin-arm64.tar.gz"])
         #expect(try await RecoveryKit.sync(files: files, store: store, keyPrefix: nil).count == 4)
         #expect(try await RecoveryKit.sync(files: files, store: store, keyPrefix: nil).isEmpty)
-        f.tmp.write("RECOVERY.md", "# Restore, updated")
+        f.tmp.write("Resources/RECOVERY.md", "# Restore, updated")
         #expect(try await RecoveryKit.sync(files: files, store: store, keyPrefix: nil) == ["RECOVERY.md"])
 
-        await runner.syncRecoveryKit(instructions: instructions)
+        #expect(await runner.syncRecoveryKit(resources: resources).isEmpty)   // already uploaded above
         #expect(runner.stateStore.load().recoveryKitProblem == nil)
         #expect(runner.stateStore.load().recoveryKitSynced != nil)
-        await runner.syncRecoveryKit(instructions: f.tmp.url.appendingPathComponent("missing.md"))
-        #expect(runner.stateStore.load().recoveryKitProblem?.contains("instructions") == true)
+
+        // A download that is not the one of the lock is never uploaded.
+        f.tmp.write("Resources/kit/restic_0.1_darwin_arm64.bz2", "replaced")
+        let replaced = RecoveryKit.localFiles(resources: resources)
+        #expect(!replaced.files.map(\.name).contains("restic_0.1_darwin_arm64.bz2"))
+        #expect(replaced.problems == ["restic_0.1_darwin_arm64.bz2 does not match the SHA-256 of helpers.lock"])
+        await runner.syncRecoveryKit(resources: resources)
+        #expect(runner.stateStore.load().recoveryKitProblem?.contains("SHA-256") == true)
+        await runner.syncRecoveryKit(resources: f.tmp.url.appendingPathComponent("missing"))
+        #expect(runner.stateStore.load().recoveryKitProblem?.contains("RECOVERY.md") == true)
     }
 
     /// The commands of docs/RECOVERY.md, "Way B", on an archive made by the tool.

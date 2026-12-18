@@ -256,16 +256,18 @@ public final class JobRunner: @unchecked Sendable {
         return sources
     }
 
-    /// Uploads what changed in the recovery kit. A problem is kept in the state and
-    /// raises an alert; the next attempt is the next scheduled run.
-    public func syncRecoveryKit(now: Date = Date(), instructions: URL? = RecoveryKit.defaultInstructions) async {
+    /// Uploads what changed in the recovery kit and returns the names uploaded. A problem is
+    /// kept in the state and raises an alert; the next attempt is the next scheduled run.
+    @discardableResult
+    public func syncRecoveryKit(now: Date = Date(), resources: URL? = Bundle.main.resourceURL) async -> [String] {
         guard let name = config.recoveryKit, let destination = config.destination(named: name),
-              DestinationResolver.isAvailable(destination) else { return }
+              DestinationResolver.isAvailable(destination) else { return [] }
         var problem: String?
+        var uploaded: [String] = []
         do {
-            let local = RecoveryKit.localFiles(instructions: instructions)
+            let local = RecoveryKit.localFiles(resources: resources)
             let resolved = try DestinationResolver.resolve(destination)
-            try await RecoveryKit.sync(files: local.files, store: resolved.store, keyPrefix: resolved.keyPrefix)
+            uploaded = try await RecoveryKit.sync(files: local.files, store: resolved.store, keyPrefix: resolved.keyPrefix)
             if !local.problems.isEmpty { problem = local.problems.joined(separator: "; ") }
         } catch {
             problem = String(describing: error)
@@ -275,6 +277,7 @@ public final class JobRunner: @unchecked Sendable {
             $0.recoveryKitProblem = finalProblem
             if finalProblem == nil { $0.recoveryKitSynced = now }
         }
+        return uploaded
     }
 
     /// What is left of the month's limit, split evenly between the S3 jobs still to

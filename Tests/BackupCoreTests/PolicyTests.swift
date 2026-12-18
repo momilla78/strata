@@ -195,6 +195,16 @@ func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12
         #expect(!Scheduler.isDue(job, state: JobState()))
     }
 
+    @Test func launchdStartsOnlyTheBackups() {
+        #expect(LaunchAgent.acceptsFromLaunchd(["run-due"]))
+        #expect(LaunchAgent.acceptsFromLaunchd(["run", "posta"]))
+        for refused in [[], ["run"], ["run-due", "x"], ["run", "posta", "--path", "/"], ["scan", "posta"],
+                        ["large", "posta"], ["large"], ["restore", "posta", "latest", "/tmp/x"], ["search", "a"],
+                        ["find", "video", "a"], ["kit", "sync"], ["keys", "recovery"], ["agent", "install"]] {
+            #expect(!LaunchAgent.acceptsFromLaunchd(refused), "\(refused)")
+        }
+    }
+
     @Test func launchAgentPlistIsValid() throws {
         let data = try LaunchAgent.plist(executable: "/usr/local/bin/backuptool", logs: URL(fileURLWithPath: "/tmp"))
         let dict = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]

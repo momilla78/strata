@@ -16,6 +16,20 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+
+# The app gets Full Disk Access: it is built only from a commit, with no uncommitted changes,
+# on which the whole test suite passed (scripts/test.sh leaves .build/tested-<commit>).
+if [[ -n "$(git status --porcelain)" ]]; then
+  echo "❌ There are uncommitted changes: commit them first. Nothing was built." >&2
+  exit 1
+fi
+commit="$(git rev-parse HEAD)"
+if [[ ! -f ".build/tested-$commit" ]]; then
+  echo "The tests have not passed on $commit yet: running them now."
+  scripts/test.sh < /dev/null || { echo "❌ The tests fail. Nothing was built." >&2; exit 1; }
+  [[ -f ".build/tested-$commit" ]] || { echo "❌ The working tree changed during the tests. Nothing was built." >&2; exit 1; }
+fi
+
 out="${1:-.build/app}"
 app="$out/BackupTool.app"
 id="com.momillalab.backuptool"
@@ -29,6 +43,14 @@ scripts/fetch-helpers.sh "$app/Contents/Helpers"
 # next to the backups (recovery kit).
 cp docs/RECOVERY.md "$app/Contents/Resources/RECOVERY.md"
 cp Support/helpers.lock "$app/Contents/Resources/helpers.lock"
+# The kit also carries the official downloads of restic and age, as published, so that a
+# restore can check them against the SHA-256 of helpers.lock. fetch-helpers.sh has just
+# verified them, and the app checks them again before each upload.
+mkdir -p "$app/Contents/Resources/kit"
+while read -r name _ url sha; do
+  [[ "$name" == restic || "$name" == age ]] || continue
+  cp "${HELPERS_CACHE:-.build/helpers}/$sha" "$app/Contents/Resources/kit/${url##*/}"
+done < Support/helpers.lock
 # Icon drawn by scripts/make-icon.swift (olive green, mustard B).
 cp Support/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 

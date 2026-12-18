@@ -103,9 +103,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
   }
 
   # Monthly history: the Mac cannot delete in the archive bucket (access.tf), so the
-  # rotation is done here. A monthly copy is deleted a year after its upload, and its old
-  # version the day after; the Object Lock (180 days) has long expired by then. December's
-  # copies are in history/yearly/ and are never deleted.
+  # rotation is done here. A monthly copy is deleted a year after its upload. Its old
+  # version stays 30 days more: past the Object Lock (180 days) the Mac's credentials can
+  # still overwrite a copy, and the version below is what RECOVERY.md brings back.
+  # December's copies are in history/yearly/ and are never deleted.
   dynamic "rule" {
     for_each = each.key == "archive" ? [1] : []
     content {
@@ -118,7 +119,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "this" {
         days = 365
       }
       noncurrent_version_expiration {
-        noncurrent_days = 1
+        noncurrent_days = 30
       }
     }
   }

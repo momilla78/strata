@@ -31,7 +31,7 @@ usage: backuptool <command>
   scan <job>                 what the job would back up now: files, size, online-only files, read errors
   large [job]                big files: those left out for their size, and those backed up
   large allow <job> <path>   back up one file despite the job's maxFileMiB
-  kit sync                   upload the recovery kit (instructions, restic, age) if it changed
+  kit sync                   upload the recovery kit (instructions, restic and age downloads) if it changed
   storage                    what is on AWS now, by backup, with the monthly cost estimate (saved for the app)
   agent install|uninstall|print
 
@@ -107,9 +107,13 @@ func option(_ name: String, in args: inout [String]) -> [String] {
     return values
 }
 
+var args = Array(CommandLine.arguments.dropFirst())
+// Parent 1 is launchd: this process may have Full Disk Access without anyone at the Mac.
+if getppid() == 1, !LaunchAgent.acceptsFromLaunchd(args) {
+    fail("started by launchd: only run-due and run <job> are accepted")
+}
 // The agent runs in the background: let it download online-only Drive files it backs up.
 FileScanner.allowCloudDownloads()
-var args = Array(CommandLine.arguments.dropFirst())
 guard let command = args.first else {
     print(usage)
     exit(0)
@@ -423,9 +427,9 @@ case ("large", _):
 case ("kit", "sync"):
     let runner = JobRunner(config: loadConfig())
     guard runner.config.recoveryKit != nil else { fail("no recoveryKit destination in config.json") }
-    await runner.syncRecoveryKit()
+    let uploaded = await runner.syncRecoveryKit()
     if let problem = runner.stateStore.load().recoveryKitProblem { fail("recovery kit: \(problem)") }
-    print("Recovery kit up to date.")
+    print(uploaded.isEmpty ? "Recovery kit already up to date." : "Recovery kit updated: \(uploaded.joined(separator: ", ")).")
 
 case ("agent", let action?):
     let executable = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path

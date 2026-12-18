@@ -1,8 +1,8 @@
 # Emergency restore — Strata (BackupTool)
 
 This file is in three places: in the repository (`docs/RECOVERY.md`), inside the app, and on
-S3 in the `recovery-kit/` folder of the archive bucket, together with the `restic`, `age` and
-`age-keygen` programs. It is for when the Mac is gone, or when BackupTool does not work and
+S3 in the `recovery-kit/` folder of the archive bucket, together with the official downloads of
+`restic` and `age`. It is for when the Mac is gone, or when BackupTool does not work and
 the data must be recovered anyway.
 
 There are two ways:
@@ -19,6 +19,7 @@ There are two ways:
 | **restic repository password** | Your recovery copies | Reading the Active backups |
 | Access to AWS (IAM Identity Center or another login) | Your AWS organisation | Downloading the backups |
 | The id of the backup account | Your notes, `infra/.env.local` | The bucket names |
+| SHA-256 of the `restic` and `age` downloads | Your recovery copies, and `Support/helpers.lock` in the repository | Checking the programs before you run them (Way B) |
 | CA key and its passphrase | Where `scripts/create-ca.sh` told you to keep them | Only to turn the automatic backups back on (Way A, step 7) |
 
 ⚠️ **Without the age key and the restic password the backups cannot be read, by anyone.**
@@ -101,16 +102,31 @@ things, one at a time.
 
 ### Get the programs
 
-Download `restic`, `age`, `age-keygen` (Apple silicon) from `recovery-kit/`, or install
-them with `brew install restic age`.
+`restic` and `age` are the official downloads listed in `Support/helpers.lock`: name, version,
+URL, SHA-256. **Check the SHA-256 before running them, against your recovery copies** or
+`Support/helpers.lock` in the repository, never against a file of `recovery-kit/`. The Mac's
+credentials can overwrite the kit, and stolen ones could put there another program, the one you
+then give the age key to.
 
 ```bash
 mkdir ~/kit
 cd ~/kit
 aws s3 cp s3://backup-tool-archive-<id>/recovery-kit/ . --recursive --profile backup-tool
-chmod +x restic age age-keygen
-xattr -d com.apple.quarantine restic age age-keygen 2>/dev/null   # if downloaded with a browser
+cat helpers.lock                     # the URLs; the kit has the same files, named as in the URLs
+curl -fLO <restic URL>               # from the official site, if it is still there
+curl -fLO <age URL>
+shasum -a 256 restic_*.bz2 age-*.tar.gz   # compare every character: stop if one differs
+bunzip2 -c restic_<version>_darwin_arm64.bz2 > restic
+tar -xzOf age-v<version>-darwin-arm64.tar.gz age/age > age
+chmod +x restic age
 ```
+
+If the copy of the kit differs and the official download matches, someone replaced the kit with
+the Mac's credentials: use the official one, then follow *If the backups were deleted or
+encrypted on S3*. Each version stays in the kit under its own name, so an older checksum
+finds its file. Files without a version in the name (`restic`, `age`, `age-keygen`) come from
+older builds and cannot be checked: do not use them. `brew install restic age` is the other
+safe way: Homebrew checks its own downloads.
 
 The age key goes into a temporary file, readable only by you, deleted at the end:
 
@@ -196,7 +212,9 @@ rm -P ~/kit/identity.txt
 For when the Mac's AWS credentials were stolen, or ransomware reached the buckets. Nothing is
 lost at once: a delete only hides an object and an overwrite leaves the old version below the
 new one. **There is a deadline**: old versions stay 90 days in the restic bucket and 30 days
-in the critico one. The archive bucket does not let the Mac delete at all.
+in the critico one. In the archive bucket the Mac cannot delete, but it can overwrite: the old
+version stays below, kept by the Object Lock for 180 days from its upload, and for the monthly
+history 30 days more. The watchdog counts deletes, not overwrites.
 
 1. **Stop the access first.** AWS console → IAM Roles Anywhere → *Trust anchors* → disable.
    Credentials already given out last up to 12 hours more: IAM → role `backup-tool-mac` →
@@ -213,7 +231,16 @@ in the critico one. The archive bucket does not let the Mac delete at all.
    ```
    The same for `backup-tool-critico-<id>` and `critico/<job>/`. Always give `--since`:
    restic and the retention delete on purpose every night. Objects over 5 GB that were
-   overwritten are not copied by the script: in the console, delete the newer version
+   overwritten are not copied by the script: in the console, delete the newer version.
+   In the **archive bucket** (Deep Archive, Object Lock) the script cannot copy either: list the
+   versions, then delete the newer one, which needs the SSO administrator login:
+   ```bash
+   aws s3api list-object-versions --bucket backup-tool-archive-<id> --prefix <key> --profile backup-tool
+   aws s3api delete-object --bucket backup-tool-archive-<id> --key <key> --version-id <newer one> \
+     --bypass-governance-retention --profile backup-tool
+   ```
+   This works with the lock in GOVERNANCE mode; in COMPLIANCE mode nobody can delete before the
+   lock ends, and the old version is read with its version id (`--version-id` of `get-object`)
 4. **Check**: `restic check` on every repository (Way B, *Active*), then a test restore
 5. Only then a new certificate for the Mac, and the trust anchor enabled again
 

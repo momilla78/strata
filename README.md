@@ -277,6 +277,11 @@ browsed: try *Find a file* with `iceland`.
 scripts/test.sh        # swift test, with the Swift Testing plugin path when needed
 ```
 
+The whole suite, passed on a commit with no uncommitted changes, leaves `.build/tested-<commit>`.
+`scripts/build-app.sh` builds only such a commit: it refuses uncommitted changes, and runs the
+tests first if that commit has not passed them yet. The app gets Full Disk Access, so what it is
+built from must be committed and tested.
+
 Tests that need restic or age skip themselves if they are not installed. CI runs the
 `.gitignore` check, `terraform fmt`/`validate` and the watchdog tests on Linux, and builds the
 app and runs the Swift tests, with restic and age, on macOS.

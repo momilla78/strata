@@ -72,6 +72,15 @@ public enum LaunchAgent {
             .appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
 
+    /// The only commands accepted when launchd started the command line: the agent's
+    /// `run-due`, and `run <job>` of scripts/run-as-agent.sh. macOS gives Full Disk Access to
+    /// the program launchd starts, and any process of this user can ask launchd to start it:
+    /// listing (`scan`, `large`), searching or restoring that way would hand it protected
+    /// files. A backup only copies what the approved configuration says, where it says.
+    public static func acceptsFromLaunchd(_ arguments: [String]) -> Bool {
+        arguments == ["run-due"] || (arguments.count == 2 && arguments[0] == "run")
+    }
+
     public static func plist(executable: String, logs: URL) throws -> Data {
         let dict: [String: Any] = [
             "Label": label,
