@@ -13,7 +13,7 @@
 # Usage: scripts/check-public.sh [<git rev-list arguments>]   (default: HEAD, whole history)
 #
 # Checks:
-#   patterns, always: AWS account ids (12 digits), email addresses, macOS and Linux home
+#   patterns, always: AWS account ids (12 digits, not inside a hex digest), email addresses, macOS and Linux home
 #     paths, Slack webhook URLs, AWS access keys, GitHub and Slack tokens, CloudFront
 #     hosts, private keys (a line that is exactly a PEM header, or an age identity);
 #     obvious placeholders (name@, /Users/m, /home/runner) are skipped. Commit author
@@ -84,7 +84,7 @@ show_path() {
 }
 
 # category|extended regex. The match is filtered by keep() below, then dropped.
-patterns='aws-account-id|[0-9]{12,}
+patterns='aws-account-id|[0-9A-Za-z]*[0-9]{12,}[0-9A-Za-z]*
 email|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}
 home-path|/Users/[A-Za-z0-9._-]+
 linux-home|(^|[[:space:]=:(`"'\''])/home/[A-Za-z0-9._-]+
@@ -100,7 +100,13 @@ keep() {
   local category="$1" match="$2"
   grep -q -x -F -e "$match" "$allow" && return 1
   case "$category" in
-    aws-account-id) [[ ${#match} -eq 12 ]] ;;
+    aws-account-id)
+      # The match is a whole alphanumeric word, so ids next to each other are all seen.
+      # A hex digest (a pip --hash, a git SHA) is not an id, whatever digits it holds.
+      [[ ${#match} -ge 32 && "$match" =~ ^[0-9a-fA-F]+$ && "$match" =~ [a-fA-F] ]] && return 1
+      local run
+      for run in ${match//[!0-9]/ }; do [[ ${#run} -eq 12 ]] && return 0; done
+      return 1 ;;
     email)
       local user="${match%%@*}" domain
       domain="$(printf '%s' "${match#*@}" | tr '[:upper:]' '[:lower:]')"
@@ -160,7 +166,10 @@ while IFS= read -r commit; do
       printf '%s\t(commit metadata)\t%s\n' "$short" "author-or-committer-name" >> "$hits"
     fi
   done
-  message="$(git log -1 --format=%B "$commit")"
+  # Dependabot signs every commit with GitHub's public bot address: that exact line, and
+  # only that line, is not personal data. Any other address in the message still counts.
+  message="$(git log -1 --format=%B "$commit" |
+    sed '/^Signed-off-by: dependabot\[bot\] <support@github\.com>$/d')"
   while IFS='|' read -r category regex; do
     printf '%s\n' "$message" | grep -o -E -e "$regex" 2>/dev/null |
       while IFS= read -r match; do

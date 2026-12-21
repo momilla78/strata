@@ -5,6 +5,11 @@ S3 in the `recovery-kit/` folder of the archive bucket, together with the offici
 `restic` and `age`. It is for when the Mac is gone, or when BackupTool does not work and
 the data must be recovered anyway.
 
+**Follow the copy in the repository or the one inside the app.** The copy in `recovery-kit/` is
+for when neither can be reached. Even then, check the kit's downloads against the codes in your
+recovery copies or in the repository, never against anything in the kit itself: the Mac's
+credentials can overwrite the kit.
+
 There are two ways:
 
 - **Way A**: reinstall BackupTool on a new Mac and restore from the app or the CLI
