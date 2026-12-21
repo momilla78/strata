@@ -61,6 +61,8 @@ final class AppModel {
     /// Every run in progress, from the progress files: this app's and the agent's.
     private(set) var running: [String: RunProgress] = [:]
     var banner: String?
+    /// Why the last approval did not happen, shown on the approval screen until the next try.
+    private(set) var approvalError: String?
     /// The last look at AWS, kept on disk: read when asked, never in the background.
     private(set) var storageSummary: StorageSummary?
     private(set) var checkingStorage = false
@@ -216,13 +218,14 @@ final class AppModel {
     func approvePending() {
         guard let request = pendingApproval, !approving else { return }
         approving = true
+        approvalError = nil
         let paths = paths
         Task {
             do {
                 try await Task.detached { try paths.install(request, as: .dialog) }.value
                 banner = "Approved"
             } catch {
-                banner = "\(error)"
+                approvalError = ApprovalRefusal.explanation(for: error)
             }
             approving = false
             reload()

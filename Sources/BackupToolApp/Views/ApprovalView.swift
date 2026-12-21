@@ -25,6 +25,20 @@ struct ApprovalView: View {
                 Button("Approve…") { model.approvePending() }.disabled(model.approving)
                 Button("Open the BackupTool folder") { model.revealSupportFolder() }
             }
+            // Stays until the next try: a refusal that flashes by looks like nothing happened.
+            if let error = model.approvalError {
+                Label {
+                    Text(error).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                } icon: {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                }
+                .foregroundStyle(.red)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Not approved: \(error)")
+            }
+        }
+        .onChange(of: model.approvalError) { _, error in
+            if let error { AccessibilityNotification.Announcement("Not approved: \(error)").post() }
         }
         .padding(24)
         .frame(maxWidth: 760, maxHeight: .infinity, alignment: .topLeading)

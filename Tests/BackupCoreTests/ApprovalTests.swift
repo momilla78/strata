@@ -186,9 +186,30 @@ import Testing
     }
 
     @Test func anAgentCannotAskForThePassword() throws {
-        #expect(throws: ProgramError.self) { try Administrator.terminal.checkAPersonIsAsking(["CLAUDECODE": "1"]) }
-        #expect(throws: ProgramError.self) { try Administrator.dialog.checkAPersonIsAsking(["CLAUDECODE": "1"]) }
+        #expect(throws: OpenedByAnAgent.self) { try Administrator.terminal.checkAPersonIsAsking(["CLAUDECODE": "1"]) }
+        #expect(throws: OpenedByAnAgent.self) { try Administrator.dialog.checkAPersonIsAsking(["CLAUDECODE": "1"]) }
+        #expect(throws: OpenedByAnAgent.self) { try Administrator.dialog.checkAPersonIsAsking(["CLAUDECODE": ""]) }
         try Administrator.terminal.checkAPersonIsAsking([:])
+        // The command line shows the same words as before.
+        #expect("\(OpenedByAnAgent())" == "approving is for a person, in the app or in Terminal, not for an agent")
+    }
+
+    /// What the approval screen says, by the type of the error and never by its text.
+    @Test func theApprovalScreenSaysWhyNothingWasApproved() {
+        #expect(ApprovalRefusal.explanation(for: OpenedByAnAgent()) == "This app was opened by an AI agent, so it "
+            + "cannot ask for the administrator password. Quit it and open it again from the Finder.")
+        #expect(ApprovalRefusal.explanation(for: ApprovalCancelled()) == "Approval cancelled. Nothing was changed.")
+        // Words that look like the agent case, in another error, are not taken for it.
+        #expect(ApprovalRefusal.explanation(for: ProgramError("approving is for a person, not for an agent"))
+            == "approving is for a person, not for an agent. Nothing was changed.")
+        #expect(ApprovalRefusal.explanation(for: ProgramError("restic is not the program of this app."))
+            == "restic is not the program of this app. Nothing was changed.")
+        do {
+            try Administrator.dialog.checkAPersonIsAsking(["CLAUDECODE": "1"])
+            Issue.record("an agent was let through")
+        } catch {
+            #expect(ApprovalRefusal.explanation(for: error).hasPrefix("This app was opened by an AI agent"))
+        }
     }
 
     @Test func aFileThatOthersCanChangeIsNotTrusted() throws {

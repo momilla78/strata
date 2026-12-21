@@ -96,6 +96,29 @@ public struct ApprovalCancelled: Error, CustomStringConvertible {
     public init() {}
 }
 
+/// The approval was asked from a process an agent started (`CLAUDECODE` is set), so no request
+/// for the administrator password was made.
+public struct OpenedByAnAgent: Error, CustomStringConvertible {
+    public let description = "approving is for a person, in the app or in Terminal, not for an agent"
+}
+
+/// Why an approval did not happen, in words for the approval screen.
+public enum ApprovalRefusal {
+    public static func explanation(for error: Error) -> String {
+        switch error {
+        case is OpenedByAnAgent:
+            return "This app was opened by an AI agent, so it cannot ask for the administrator password. "
+                + "Quit it and open it again from the Finder."
+        case is ApprovalCancelled:
+            return "Approval cancelled. Nothing was changed."
+        default:
+            var text = String(describing: error).trimmingCharacters(in: .whitespacesAndNewlines)
+            while text.hasSuffix(".") { text.removeLast() }
+            return "\(text). Nothing was changed."
+        }
+    }
+}
+
 extension AppPaths {
     /// What must be approved for `proposed` (by default, config.json as it is) to be in use.
     /// Refuses a configuration that is not valid.
@@ -190,7 +213,7 @@ extension Administrator {
     /// to have asked for it.
     func checkAPersonIsAsking(_ environment: [String: String] = ProcessInfo.processInfo.environment) throws {
         if self != .none, environment["CLAUDECODE"] != nil {
-            throw ProgramError("approving is for a person, in the app or in Terminal, not for an agent")
+            throw OpenedByAnAgent()
         }
     }
 

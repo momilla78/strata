@@ -216,6 +216,7 @@ backuptool agent install                     # the nightly schedule
 
 Open the app **from Finder**, not from the session of an AI agent: an app opened there inherits the
 `CLAUDECODE` variable and refuses the approval. This is intended: an agent must not be able to start it.
+The approval screen then says so under the *Approve…* button, until the next try.
 
 Then grant **Full Disk Access** to `BackupTool.app` and `Contents/MacOS/backuptool` in
 System Settings (needed for Mail, Google Drive and other protected folders). The nightly agent has
