@@ -88,6 +88,7 @@ public func failureCategory(_ error: Error) -> String {
     case is KeychainError: return "missing Keychain item"
     case is CredentialError: return "AWS credentials unavailable"
     case is S3Error, is StorageError: return "destination unreachable or refused"
+    case is BackupsGone: return "the earlier backups are gone from the destination"
     case is CipherError: return "encryption"
     case let process as ProcessError where process.tool.hasPrefix("restic"): return "restic"
     case is ExportError: return "contacts/birthdays export"

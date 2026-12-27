@@ -55,4 +55,10 @@ private struct FixedCredentials: CredentialProvider {
         await #expect(throws: S3Error.self) { try await store([.status(403, "")]).download(key: "k", to: file) }
         #expect(ScriptedS3.requests == 1)
     }
+
+    @Test func aFinishedUploadIsReportedAsGone() async {
+        let body = "<?xml version=\"1.0\"?><Error><Code>NoSuchUpload</Code><Message>gone</Message></Error>"
+        await #expect(throws: UploadGone.self) { _ = try await store([.status(404, body)]).listParts(key: "k", uploadId: "u") }
+        await #expect(throws: S3Error.self) { _ = try await store([.status(403, "<Error><Code>AccessDenied</Code></Error>")]).listParts(key: "k", uploadId: "u") }
+    }
 }

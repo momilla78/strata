@@ -84,7 +84,7 @@ public final class LocalDirectoryStore: ObjectStore, @unchecked Sendable {
     public func listParts(key: String, uploadId: String) async throws -> [UploadedPart] {
         let dir = try uploadDir(uploadId)
         guard let names = try? FileManager.default.contentsOfDirectory(atPath: dir.path) else {
-            throw StorageError("no such upload")
+            throw UploadGone()
         }
         return try names.filter { $0.hasSuffix(".part") }.sorted().map { name in
             let data = try Data(contentsOf: dir.appendingPathComponent(name))

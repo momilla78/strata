@@ -513,6 +513,13 @@ public final class JobRunner: @unchecked Sendable {
         var oversized: [FileEntry] = []
         if job.profile != .archivio {
             let scan = FileScanner.scan(sources: sources, excludes: job.excludes)
+            // A source that is not there today must not age out of the backups while it is away.
+            let unusable = sources.compactMap(FileScanner.unusable)
+            if !unusable.isEmpty {
+                retentionAllowed = false
+                record.problems.append("\(count(unusable.count, "source")) not backed up. Deleting old backups is on hold.")
+                if job.profile == .attivo { record.problems += unusable }   // Critico reports its own scan
+            }
             oversized = LargeFiles.oversized(scan.files, job: job)
             let skipped = Set(oversized.map(\.path))
             let kept = scan.files.filter { !skipped.contains($0.path) }
@@ -528,7 +535,7 @@ public final class JobRunner: @unchecked Sendable {
                                                   credentials: resolved.credentials,
                                                   password: resticPasswordForTests)
             progress(RunProgress(job: job.name, message: "Preparing the repository", fraction: nil))
-            try repository.initializeIfNeeded()
+            try repository.initializeIfNeeded(hadBackups: stateStore.load()[job: job.name].lastSuccess != nil)
             repository.removeStaleLocks()
             let excludeFile = paths.jobDirectory(job.name).appendingPathComponent("oversized-excludes.txt")
             try FileManager.default.ensureDirectory(excludeFile.deletingLastPathComponent())

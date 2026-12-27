@@ -55,6 +55,13 @@ class UndeleteTests(unittest.TestCase):
         self.assertEqual([c["batch"]["Objects"] for c in calls],
                          [[{"Key": "restic/docs/data/a", "VersionId": "restic/docs/data/a-2"}]])
 
+    def test_an_object_deleted_twice_comes_back(self):
+        versions = {"Versions": [version("restic/docs/data/a", 5, 1, False)], "DeleteMarkers": [
+            version("restic/docs/data/a", 1, 0, False),    # before the newest version: harmless, stays
+            version("restic/docs/data/a", 10, 2, False), version("restic/docs/data/a", 10, 3, True)]}
+        _, calls = self.run_script(versions, "--since", "2026-01-09T00:00:00")
+        self.assertEqual(sorted(o["VersionId"][-1] for o in calls[0]["batch"]["Objects"]), ["2", "3"])
+
     def test_works_in_batches_of_a_thousand(self):
         markers = {"DeleteMarkers": [version(f"restic/docs/data/{n}", 10, 2, True) for n in range(1500)]}
         _, calls = self.run_script(markers)
@@ -62,7 +69,7 @@ class UndeleteTests(unittest.TestCase):
 
     def test_dry_run_and_a_refusal_change_nothing(self):
         result, calls = self.run_script(self.deleted, "--dry-run")
-        self.assertIn("2 deleted objects", result.stdout)
+        self.assertIn("2 delete markers", result.stdout)
         self.assertEqual(calls, [])
         result, calls = self.run_script(self.deleted, answer="no\n")
         self.assertNotEqual(result.returncode, 0)

@@ -49,10 +49,14 @@ aws s3api list-object-versions --bucket "$bucket" --prefix "$prefix" --output js
 
 if [[ -z "$before" ]]; then
   # The current version is a delete marker: removing the marker shows the object again.
-  jq --arg since "$since" '[.DeleteMarkers // [] | .[]
-      | select(.IsLatest and (.Key | contains("/locks/") | not) and .LastModified[0:19] >= $since)
+  # Two deletes in a row leave two markers: every one above the newest real version goes.
+  jq --arg since "$since" '
+      (reduce (.Versions // [])[] as $v ({}; .[$v.Key] = ([.[$v.Key] // "", $v.LastModified] | max))) as $newest
+      | [.DeleteMarkers // [] | group_by(.Key)[] | select(any(.[]; .IsLatest)) | .[]
+      | select(.LastModified >= ($newest[.Key] // ""))
+      | select((.Key | contains("/locks/") | not) and .LastModified[0:19] >= $since)
       | {Key, VersionId, LastModified}]' "$work/versions.json" > "$work/todo.json"
-  what="deleted objects to bring back"
+  what="delete markers to remove"
 else
   # The current version is from TIME or later: the newest one before TIME goes back on top.
   jq --arg before "$before" '[.Versions // [] | group_by(.Key)[]

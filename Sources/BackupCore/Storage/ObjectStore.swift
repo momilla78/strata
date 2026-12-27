@@ -61,6 +61,11 @@ public struct StorageError: Error, CustomStringConvertible, Equatable {
     public var description: String { message }
 }
 
+/// The multipart upload no longer exists on the server: completed, or aborted.
+public struct UploadGone: Error, CustomStringConvertible {
+    public var description: String { "the interrupted upload no longer exists" }
+}
+
 /// Where backups end up: an S3 bucket or a folder on a disk. Engines only see this
 /// protocol, so the same archive and retention logic serves both, and tests run against
 /// a temporary folder instead of AWS.

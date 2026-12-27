@@ -144,7 +144,7 @@ func day(_ text: String) -> Date { ISO8601DateFormatter().date(from: text + "T12
 
     @Test func excludeLinesMatchOnlyThatPath() {
         #expect(LargeFiles.resticExcludeLine("/p/model[1]*.gguf") == "/p/model\\[1\\]\\*.gguf")
-        #expect(LargeFiles.resticExcludeLine("/p/$HOME.bin") == nil)
+        #expect(LargeFiles.resticExcludeLine("/p/$HOME.bin") == "/p/$$HOME.bin")
         #expect(LargeFiles.fingerprint(["/a", "/b"]) == LargeFiles.fingerprint(["/b", "/a"]))
     }
 

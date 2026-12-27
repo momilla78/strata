@@ -47,9 +47,23 @@ public enum ResumableUploader {
         }
 
         var state: UploadCheckpoint
+        var resumed = checkpoint
+        var remote: [UploadedPart] = []
         if let checkpoint {
+            do {
+                remote = try await store.listParts(key: key, uploadId: checkpoint.uploadId)
+            } catch is UploadGone {
+                // Completed just before the Mac stopped, or removed by the bucket's 7-day rule.
+                if let info = try await store.head(key: key), info.size == size,
+                   let sha = metadata["sha256"], info.metadata["sha256"] == sha {
+                    progress(size, size)
+                    return
+                }
+                resumed = nil
+            }
+        }
+        if let checkpoint = resumed {
             // The server is the truth: keep only the parts it actually has.
-            let remote = try await store.listParts(key: key, uploadId: checkpoint.uploadId)
             let byNumber = Dictionary(remote.map { ($0.number, $0) }, uniquingKeysWith: { a, _ in a })
             let kept = checkpoint.parts.filter { local in byNumber[local.number]?.etag == local.etag }
             state = UploadCheckpoint(uploadId: checkpoint.uploadId, parts: kept)

@@ -60,16 +60,27 @@ public enum FileScanner {
         excludes.map(expandTilde) + builtinExcludes
     }
 
+    /// Why a source gives nothing to back up: it is not there, or it is a symbolic link, which
+    /// neither this scanner nor restic follows. Nil when it can be read as it is.
+    static func unusable(source: String) -> String? {
+        let path = URL(fileURLWithPath: expandTilde(source)).standardizedFileURL.path
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: path)) != nil {
+            return "\(path): is a symbolic link, use the folder it points to"
+        }
+        return FileManager.default.fileExists(atPath: path) ? nil : "\(path): not found (disk not connected?)"
+    }
+
     public static func scan(sources: [String], excludes: [String]) -> ScanResult {
         var result = ScanResult()
         let patterns = patterns(excludes)
         for source in sources {
             let root = URL(fileURLWithPath: expandTilde(source)).standardizedFileURL
             var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir) else {
-                result.problems.append("\(root.path): not found (disk not connected?)")
+            if let problem = unusable(source: source) {
+                result.problems.append(problem)
                 continue
             }
+            _ = FileManager.default.fileExists(atPath: root.path, isDirectory: &isDir)
             if !isDir.boolValue {
                 if let entry = entry(for: root) { result.files.append(entry) }
                 continue

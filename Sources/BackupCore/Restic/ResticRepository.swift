@@ -23,6 +23,15 @@ public struct ResticBackupSummary: Sendable {
     public var problems: [String] = []
 }
 
+/// The destination no longer holds the repository of a job that already had backups.
+public struct BackupsGone: Error, CustomStringConvertible {
+    public var description: String {
+        "the earlier backups are no longer on the destination, so nothing was saved: see "
+            + "\"If the backups were deleted\" in RECOVERY.md. If you removed them yourself, "
+            + "create a new backup with another name"
+    }
+}
+
 public struct ResticEntry: Codable, Equatable, Sendable {
     public let path: String
     public let type: String
@@ -68,14 +77,18 @@ public final class ResticRepository {
         return result
     }
 
-    /// Creates the repository the first time.
-    public func initializeIfNeeded() throws {
+    /// Creates the repository the first time. With `hadBackups` a missing repository is not a
+    /// first time: somebody removed it, and a new empty one would hide that all backups are gone.
+    public func initializeIfNeeded(hadBackups: Bool = false) throws {
         let probe = try run(["cat", "config"])
         if probe.status == 0 { return }
         // Status 10 means "repository does not exist" since restic 0.17; older versions say it in stderr.
         guard probe.status == 10 || probe.stderrText.contains("does not exist")
                 || probe.stderrText.contains("Is there a repository at") else {
             throw ProcessError(tool: "restic cat config", status: probe.status, stderr: probe.stderrText)
+        }
+        guard !hadBackups else {
+            throw BackupsGone()
         }
         try check(["init"])
     }
@@ -108,10 +121,6 @@ public final class ResticRepository {
             switch type {
             case "status":
                 if let percent = json["percent_done"] as? Double { progress(percent) }
-            case "error":
-                let item = json["item"] as? String ?? "?"
-                let message = (json["error"] as? [String: Any])?["message"] as? String ?? "error"
-                summary.problems.append("\(item): \(message)")
             case "summary":
                 summary.snapshotId = json["snapshot_id"] as? String
                 summary.filesNew = json["files_new"] as? Int ?? 0
@@ -126,7 +135,26 @@ public final class ResticRepository {
         guard result.status == 0 || (result.status == 3 && summary.snapshotId != nil) else {
             throw ProcessError(tool: "restic backup", status: result.status, stderr: result.stderrText)
         }
+        summary.problems = Self.problems(inStderr: result.stderrText)
+        if result.status == 3, summary.problems.isEmpty {
+            summary.problems = ["restic could not read some files: the snapshot is incomplete"]
+        }
         return summary
+    }
+
+    /// What restic could not read. Even with --json it says so on stderr, one JSON object per
+    /// file or folder. A file can fail twice (scan and backup): each path is reported once.
+    static func problems(inStderr text: String) -> [String] {
+        var seen = Set<String>(), problems: [String] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            if let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] {
+                guard json["message_type"] as? String == "error" else { continue }
+                let item = json["item"] as? String ?? "?"
+                let message = (json["error"] as? [String: Any])?["message"] as? String ?? "error"
+                if seen.insert(item).inserted { problems.append("\(item): \(message)") }
+            }
+        }
+        return problems
     }
 
     public func snapshots(tag: String? = nil) throws -> [ResticSnapshot] {
@@ -161,7 +189,11 @@ public final class ResticRepository {
         guard !exactPaths.isEmpty else { try check(restore); return }
         let list = FileManager.default.temporaryDirectory.appendingPathComponent("backuptool-include-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: list) }
-        try Data(exactPaths.map { ConfigEditing.escapingGlob($0) + "\n" }.joined().utf8).write(to: list)
+        let lines = exactPaths.map(ConfigEditing.resticLine)
+        guard !lines.contains(nil) else {
+            throw StorageError("a selected name contains a line break: restore the folder that holds it")
+        }
+        try Data(lines.map { $0! + "\n" }.joined().utf8).write(to: list)
         try check(restore + ["--include-file", list.path])
     }
 

@@ -138,7 +138,13 @@ public final class ArchiveEngine {
     public func currentPlan() throws -> (plan: ArchivePlan, scanProblems: [String]) {
         if let plan = load(ArchivePlan.self, from: planURL) {
             let journal = load([String: BundleState].self, from: journalURL) ?? [:]
-            if plan.bundles.contains(where: { journal[$0.id]?.phase != .done }) { return (plan, []) }
+            if plan.bundles.contains(where: { journal[$0.id]?.phase != .done }) {
+                // Going on without the disk would upload bundles of empty files, locked for months.
+                if let problem = job.sources.lazy.compactMap(FileScanner.unusable).first {
+                    throw StorageError("\(problem). The archive goes on when it is back")
+                }
+                return (plan, [])
+            }
         }
         let scan = FileScanner.scan(sources: job.sources, excludes: job.excludes)
         let catalog = catalog()

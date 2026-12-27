@@ -68,6 +68,16 @@ public enum ConfigEditing {
         return expandTilde(path)
     }
 
+    /// One line of a restic pattern file that matches exactly `path`. Besides reading globs,
+    /// restic expands `$NAME` and cuts the blanks at both ends of a line. Nil for a path with a
+    /// line break: a line cannot hold it.
+    static func resticLine(_ path: String) -> String? {
+        guard !path.contains(where: \.isNewline) else { return nil }
+        var line = escapingGlob(path).replacingOccurrences(of: "$", with: "$$")
+        if let last = line.last, last.isWhitespace { line = line.dropLast() + "[\(last)]" }
+        return line
+    }
+
     static func escapingGlob(_ path: String) -> String {
         path.reduce(into: "") { result, character in
             if "[]*?\\".contains(character) { result.append("\\") }

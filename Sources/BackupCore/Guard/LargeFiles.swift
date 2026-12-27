@@ -26,19 +26,9 @@ public enum LargeFiles {
         }
     }
 
-    /// One line of a restic `--exclude-file` matching exactly this path. restic reads the
-    /// lines as glob patterns and expands `$VARIABLES`, so the glob characters are escaped
-    /// and a path with `$` or a line break is returned as nil: that file stays in the
-    /// backup, the safe side.
-    static func resticExcludeLine(_ path: String) -> String? {
-        guard !path.contains("$"), !path.contains("\n") else { return nil }
-        var line = ""
-        for character in path {
-            if "*?[]\\".contains(character) { line.append("\\") }
-            line.append(character)
-        }
-        return line
-    }
+    /// One line of a restic `--exclude-file` matching exactly this path; nil (the file stays in
+    /// the backup, the safe side) when a line cannot hold it.
+    static func resticExcludeLine(_ path: String) -> String? { ConfigEditing.resticLine(path) }
 
     /// Stable short id of a set of paths, for notification ids: a new set is news again.
     static func fingerprint(_ paths: [String]) -> String {

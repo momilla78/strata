@@ -158,7 +158,10 @@ public final class S3Store: ObjectStore, @unchecked Sendable {
         repeat {
             var query = [("uploadId", uploadId)]
             if let marker { query.append(("part-number-marker", marker)) }
-            let (data, _) = try await send("GET", key: key, query: query)
+            let data: Data
+            do { (data, _) = try await send("GET", key: key, query: query) } catch let error as S3Error where error.code == "NoSuchUpload" {
+                throw UploadGone()
+            }
             guard let xml = XMLNode.parse(data) else { throw StorageError("ListParts: unreadable response") }
             for part in xml.all("Part") {
                 guard let number = part.value("PartNumber").flatMap(Int.init), let etag = part.value("ETag") else { continue }

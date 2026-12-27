@@ -68,6 +68,13 @@ elif [[ -n "${PUBLIC_DENYLIST:-}" ]]; then
 else
   : > "$deny"
 fi
+# grep -w takes "_" as part of a word, so it does not see a term inside term_x. Here a
+# word ends at anything that is not a letter or a digit. A term that has a "_" itself is
+# a project name: there "_" still counts, or My_App would match MY_APP_ROLE.
+deny_re="$work/deny_re"
+sed -e 's/[][\\.^$*+?(){}|]/\\&/g' \
+  -e '/_/s/^.*$/(^|[^[:alnum:]_])&([^[:alnum:]_]|$)/' \
+  -e '/_/!s/^.*$/(^|[^[:alnum:]])&([^[:alnum:]]|$)/' "$deny" > "$deny_re"
 if [[ -s "$deny" ]]; then
   echo "check-public: $(wc -l < "$deny" | tr -d ' ') denylist terms, $(echo "$commits" | wc -l | tr -d ' ') commits"
 else
@@ -76,7 +83,7 @@ fi
 
 # A file path is shown unless it matches the denylist and we are not verbose.
 show_path() {
-  if [[ -s "$deny" && "${PUBLIC_CHECK_VERBOSE:-}" != 1 ]] && grep -q -i -w -F -f "$deny" <<< "$1"; then
+  if [[ -s "$deny" && "${PUBLIC_CHECK_VERBOSE:-}" != 1 ]] && grep -q -i -E -f "$deny_re" <<< "$1"; then
     echo "[path withheld: it matches the denylist]"
   else
     echo "$1"
@@ -141,12 +148,12 @@ while IFS= read -r commit; do
       done || true
   done <<< "$patterns"
   if [[ -s "$deny" ]]; then
-    git grep -n -I -i -w -F -f "$deny" "$commit" -- . ':!.public-allow' 2>/dev/null |
+    git grep -n -a -i -E -f "$deny_re" "$commit" -- . ':!.public-allow' 2>/dev/null |
       while IFS= read -r line; do
         rest="${line#*:}"; file="${rest%%:*}"; rest="${rest#*:}"; num="${rest%%:*}"
         printf '%s\t%s:%s\t%s\n' "$short" "$(show_path "$file")" "$num" "denylist" >> "$hits"
       done || true
-    git ls-tree -r --name-only "$commit" | grep -i -w -F -f "$deny" |
+    git ls-tree -r --name-only "$commit" | grep -i -E -f "$deny_re" |
       while IFS= read -r file; do
         printf '%s\t%s\t%s\n' "$short" "$(show_path "$file")" "denylist-in-file-name" >> "$hits"
       done || true
@@ -162,7 +169,7 @@ while IFS= read -r commit; do
     # Here-strings, not pipes: under pipefail `printf | grep -q` can fail on SIGPIPE
     # when grep exits early, and a match would be read as no match.
     grep -q -x -F -e "$name" <<< "$public_names" && continue
-    if [[ -s "$deny" ]] && grep -q -i -w -F -f "$deny" <<< "$name"; then
+    if [[ -s "$deny" ]] && grep -q -i -E -f "$deny_re" <<< "$name"; then
       printf '%s\t(commit metadata)\t%s\n' "$short" "author-or-committer-name" >> "$hits"
     fi
   done
@@ -176,7 +183,7 @@ while IFS= read -r commit; do
         keep "$category" "$match" && printf '%s\t(commit message)\t%s\n' "$short" "$category" >> "$hits"
       done || true
   done <<< "$patterns"
-  if [[ -s "$deny" ]] && grep -q -i -w -F -f "$deny" <<< "$message"; then
+  if [[ -s "$deny" ]] && grep -q -i -E -f "$deny_re" <<< "$message"; then
     printf '%s\t(commit message)\t%s\n' "$short" "denylist" >> "$hits"
   fi
 done <<< "$commits"

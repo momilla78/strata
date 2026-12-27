@@ -66,6 +66,8 @@ One backup strategy does not fit everything:
 - **No stored AWS keys**: the Mac gets temporary credentials through
   **IAM Roles Anywhere**, with a certificate signed by your own CA and a private key that
   cannot be copied out of the Keychain. A stolen copy of the credentials in use expires within hours.
+- **Contacts and birthdays** exported as vCard and iCalendar. The notes and photos of the contacts are
+  not in the export.
 - **Guards against losing what you have**: if the number of mails or contacts drops, or if
   more than 30% of the files change at once (ransomware encrypting in place), deleting old
   backups stops until you confirm from the app. The Archive bucket has Object Lock: not even
@@ -215,7 +217,9 @@ backuptool agent install                     # the nightly schedule
 ```
 
 Open the app **from Finder**, not from the session of an AI agent: an app opened there inherits the
-`CLAUDECODE` variable and refuses the approval. This is intended: an agent must not be able to start it.
+`CLAUDECODE` variable and refuses the approval. It keeps an agent from starting the request by mistake;
+it is not a security control (removing the variable is enough). The control is the administrator
+password, typed after reading the changes shown.
 The approval screen then says so under the *Approve…* button, until the next try.
 
 Then grant **Full Disk Access** to `BackupTool.app` and `Contents/MacOS/backuptool` in
