@@ -26,6 +26,9 @@
 #   exceptions: .public-allow in the repository root, one exact matched string per
 #     line, for placeholders that look real. Never put a real value there.
 set -euo pipefail
+# Bytes, not characters: in a UTF-8 locale grep skips, without a word, a line that is not valid
+# UTF-8, and a compiled file is made of those.
+export LC_ALL=C
 
 if [[ $# -gt 0 ]]; then revs=("$@"); else revs=(HEAD); fi
 commits="$(git rev-list "${revs[@]}")"
@@ -139,7 +142,9 @@ while IFS= read -r commit; do
   short="${commit:0:7}"
   # Contents: commit:file:line:match, one line per match (-o).
   while IFS='|' read -r category regex; do
-    git grep -o -n -I -E -e "$regex" "$commit" -- . ':!.public-allow' 2>/dev/null |
+    # Binary files hold home paths (compiled code); the other patterns would match noise there.
+    [[ "$category" == home-path ]] && binary=-a || binary=-I
+    git grep -o -n "$binary" -E -e "$regex" "$commit" -- . ':!.public-allow' 2>/dev/null |
       while IFS= read -r line; do
         rest="${line#*:}"; file="${rest%%:*}"; rest="${rest#*:}"; num="${rest%%:*}"; match="${rest#*:}"
         if keep "$category" "$match"; then

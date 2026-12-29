@@ -1,0 +1,4 @@
+#!/bin/sh
+# Before every commit: no source file hidden by .gitignore, no ignored file forced in.
+# Enabled with pre-push: git config core.hooksPath scripts/hooks
+exec scripts/check-not-ignored.sh

@@ -11,6 +11,7 @@ config/secrets.*
 # Build output and caches (regenerated automatically)
 .build/
 .swiftpm/
+__pycache__/
 .terraform/
 *.tfstate
 *.tfstate.*

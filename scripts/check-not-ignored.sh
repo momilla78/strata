@@ -42,4 +42,11 @@ if [ -n "$offenders" ]; then
   exit 1
 fi
 
+# The opposite mistake, the one CI can see: a file .gitignore excludes, forced in with git add -f.
+forced=$(git ls-files -ci --exclude-standard)
+if [ -n "$forced" ]; then
+  printf 'Tracked although .gitignore excludes them:\n%s\n' "$forced" >&2
+  exit 1
+fi
+
 echo "No source file is gitignored."
