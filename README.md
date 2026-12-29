@@ -187,7 +187,7 @@ The choices that shape Strata, in plain terms:
 cp infra/.env.example infra/.env.local       # fill in: account id, email, owner…
 source infra/.env.local
 aws sso login --profile backup-tool
-infra/bootstrap-state.sh                     # the Terraform state bucket and lock table, once
+infra/bootstrap-state.sh                     # the Terraform state bucket, once
 scripts/create-ca.sh                         # your own CA for Roles Anywhere: key kept off the Mac
 export AWS_PROFILE=backup-tool
 cd infra

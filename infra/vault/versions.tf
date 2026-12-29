@@ -12,11 +12,10 @@ terraform {
 
   backend "s3" {
     # bucket: from TF_CLI_ARGS_init in infra/.env.local
-    key            = "vault/terraform.tfstate"
-    region         = "eu-central-1"
-    dynamodb_table = "backup-tool-terraform-locks"
-    use_lockfile   = true
-    encrypt        = true
+    key          = "vault/terraform.tfstate"
+    region       = "eu-central-1"
+    use_lockfile = true
+    encrypt      = true
   }
 
   required_providers {
