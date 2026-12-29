@@ -1,20 +1,21 @@
 # A dedicated AWS account. Its id, the state bucket and the other values of this
 # installation are in infra/.env.local (see .env.example), never in the repository. The
-# state backend is made once by bootstrap-state.sh. Credentials come from SSO, passed as
-# environment variables (Terraform 1.5.7 does not read sso_session profiles in the backend):
+# state backend is made once by bootstrap-state.sh. Credentials come from the SSO
+# profile, which Terraform reads itself:
 #
 #   source infra/.env.local
 #   aws sso login --profile backup-tool
-#   eval "$(aws configure export-credentials --profile backup-tool --format env)"
+#   export AWS_PROFILE=backup-tool
 
 terraform {
-  required_version = ">= 1.5.7"
+  required_version = ">= 1.11.0"
 
   backend "s3" {
     # bucket: from TF_CLI_ARGS_init in infra/.env.local
     key            = "infra/terraform.tfstate"
     region         = "eu-central-1"
     dynamodb_table = "backup-tool-terraform-locks"
+    use_lockfile   = true
     encrypt        = true
   }
 

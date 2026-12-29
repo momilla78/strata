@@ -4,17 +4,18 @@
 #
 #   source infra/.env.local      # with TF_VAR_vault_account_id and TF_VAR_vault_archive_jobs
 #   aws sso login --profile backup-tool      # state, bucket policies, replication
-#   eval "$(aws configure export-credentials --profile backup-tool --format env)"
+#   export AWS_PROFILE=backup-tool
 #   cd infra/vault && terraform init && terraform plan
 
 terraform {
-  required_version = ">= 1.5.7"
+  required_version = ">= 1.11.0"
 
   backend "s3" {
     # bucket: from TF_CLI_ARGS_init in infra/.env.local
     key            = "vault/terraform.tfstate"
     region         = "eu-central-1"
     dynamodb_table = "backup-tool-terraform-locks"
+    use_lockfile   = true
     encrypt        = true
   }
 

@@ -176,7 +176,7 @@ The choices that shape Strata, in plain terms:
 - restic, age and `aws_signing_helper` come with the app, at the checksums of
   `Support/helpers.lock` (`scripts/update-helpers.sh` changes version). `brew install restic age`
   is needed only for the tests
-- An AWS account dedicated to the backups, with SSO access, and Terraform ≥ 1.5.7
+- An AWS account dedicated to the backups, with SSO access, and Terraform ≥ 1.11 (`brew install hashicorp/tap/terraform`)
 - Optional: a Slack incoming webhook for the notifications
 
 ## Setup from scratch
@@ -189,7 +189,7 @@ source infra/.env.local
 aws sso login --profile backup-tool
 infra/bootstrap-state.sh                     # the Terraform state bucket and lock table, once
 scripts/create-ca.sh                         # your own CA for Roles Anywhere: key kept off the Mac
-eval "$(aws configure export-credentials --profile backup-tool --format env)"
+export AWS_PROFILE=backup-tool
 cd infra
 terraform init
 terraform plan -out=plan
