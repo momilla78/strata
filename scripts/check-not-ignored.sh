@@ -20,7 +20,7 @@ done
 offenders=$(
   find "${roots[@]}" \
     \( -name '*.swift' -o -name '*.sh' -o -name '*.tf' -o -name '*.plist' \
-       -o -name '*.json' -o -name '*.yml' -o -name '*.hcl' \) \
+       -o -name '*.py' -o -name '*.json' -o -name '*.yml' -o -name '*.hcl' \) \
     -not -path '*/.terraform/*' -not -path '*/.build/*' 2>/dev/null \
   | sort \
   | while IFS= read -r file; do

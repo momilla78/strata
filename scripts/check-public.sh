@@ -74,10 +74,14 @@ fi
 # grep -w takes "_" as part of a word, so it does not see a term inside term_x. Here a
 # word ends at anything that is not a letter or a digit. A term that has a "_" itself is
 # a project name: there "_" still counts, or My_App would match MY_APP_ROLE.
+# In the C locale -i folds only ASCII letters: a term with accents goes in as written, in
+# lower and in upper case.
 deny_re="$work/deny_re"
+perl -CSD -ne 'chomp; my %seen; print map { "$_\n" } grep { !$seen{$_}++ }
+  (/[^\x00-\x7F]/ ? ($_, lc, uc, ucfirst lc) : $_)' "$deny" > "$deny.forms"
 sed -e 's/[][\\.^$*+?(){}|]/\\&/g' \
   -e '/_/s/^.*$/(^|[^[:alnum:]_])&([^[:alnum:]_]|$)/' \
-  -e '/_/!s/^.*$/(^|[^[:alnum:]])&([^[:alnum:]]|$)/' "$deny" > "$deny_re"
+  -e '/_/!s/^.*$/(^|[^[:alnum:]])&([^[:alnum:]]|$)/' "$deny.forms" > "$deny_re"
 if [[ -s "$deny" ]]; then
   echo "check-public: $(wc -l < "$deny" | tr -d ' ') denylist terms, $(echo "$commits" | wc -l | tr -d ' ') commits"
 else
